@@ -3,16 +3,33 @@ import * as THREE from 'three';
 import { createClient } from '@supabase/supabase-js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 
 const supportedLangs = ['en', 'lt'];
 const params = new URLSearchParams(window.location.search);
 const requestedLang = (params.get('lang') || 'en').toLowerCase();
 let currentLang = supportedLangs.includes(requestedLang) ? requestedLang : 'en';
 
+function normalizeOptionalUrl(value) {
+  const trimmed = String(value || '').trim();
+  if (/^https?:\/\/your-[^/]+\.example\b/i.test(trimmed)) {
+    return '';
+  }
+
+  return trimmed;
+}
+
 const defaultModelPath = `${import.meta.env.BASE_URL}models/cars/car.glb`;
 const defaultModelId = 'default-car';
 const maxUploadBytes = 40 * 1024 * 1024;
 const maxModelNameLength = 80;
+const scanCaptureDurationMs = 24 * 1000;
+const scanFrameIntervalMs = 800;
+const minScanFrames = 12;
+const maxScanFrames = 32;
+const scanMaxImageDimension = 1024;
+const scanImageQuality = 0.86;
 const minPasswordLength = 8;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -20,6 +37,11 @@ const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 const supabaseBucket = (import.meta.env.VITE_SUPABASE_STORAGE_BUCKET || 'car-models').trim();
 const supabaseModelsTable = (import.meta.env.VITE_SUPABASE_MODELS_TABLE || 'car_models').trim();
+const photogrammetryEndpoint = normalizeOptionalUrl(
+  import.meta.env.VITE_PHOTOGRAMMETRY_API_URL ||
+  import.meta.env.VITE_RECONSTRUCTION_API_URL ||
+  ''
+);
 const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 const i18n = {
@@ -40,6 +62,8 @@ const i18n = {
     modelOriginLabel: 'Model origin',
     modelOriginDefault: 'Original database model',
     modelOriginLocalUpload: 'Local upload',
+    modelOriginPhotogrammetry: 'Photogrammetry scan',
+    modelOriginExternalPhotogrammetry: 'External photogrammetry scan',
     modelOriginCloudUploadUnknown: 'Supabase upload',
     modelOriginUploadedByYou: 'Uploaded by you',
     modelOriginUploadedByUser: (user) => `Uploaded by ${user}`,
@@ -48,6 +72,35 @@ const i18n = {
     uploadButton: 'Add model',
     renameButton: 'Rename model',
     deleteButton: 'Delete model',
+    scanOpenButton: 'Scan with camera',
+    scanPanelTitle: 'Photogrammetry Scan',
+    scanStartCameraButton: 'Start camera',
+    scanRecordButton: 'Record scan',
+    scanStopButton: 'Stop',
+    scanSubmitButton: 'Build low-poly model',
+    scanCloseButton: 'Close',
+    scanProgressLabel: 'Scan progress',
+    scanFramesValue: (count) => `${count} frame${count === 1 ? '' : 's'}`,
+    scanDurationValue: (seconds) => `${seconds}s`,
+    scanInstructionIdle: 'Center the car and start camera.',
+    scanInstructionReady: 'Keep the car centered, then record overlapping views.',
+    scanInstructionFront: 'Front: keep the full car in frame.',
+    scanInstructionRight: 'Move slowly around the right side with steady overlap.',
+    scanInstructionBack: 'Back angle: keep steady distance.',
+    scanInstructionLeft: 'Move slowly around the left side with steady overlap.',
+    scanInstructionFinish: 'Return to the front and stop.',
+    scanStatusIdle: 'Ready when you are.',
+    scanCameraRequest: 'Requesting camera access...',
+    scanCameraReady: 'Camera ready.',
+    scanCameraUnavailable: 'Camera is unavailable in this browser.',
+    scanCameraFail: (reason) => `Camera failed: ${reason}`,
+    scanRecording: 'Recording scan...',
+    scanRecordingStopped: (frames) => `Recorded ${frames} frames.`,
+    scanTooFewFrames: (min) => `Capture at least ${min} frames before creating a model.`,
+    scanPhotogrammetryInProgress: 'Building photogrammetry model...',
+    scanPhotogrammetryWaiting: (seconds) => `Still matching photos (${seconds}s)...`,
+    scanPhotogrammetrySuccess: (name) => `Created model: ${name}.`,
+    scanPhotogrammetryFail: (reason) => `Photogrammetry failed: ${reason}`,
     authUsernameLabel: 'Email',
     authPasswordLabel: 'Password',
     authSignInButton: 'Sign in',
@@ -109,6 +162,8 @@ const i18n = {
     modelOriginLabel: 'Modelio kilme',
     modelOriginDefault: 'Originalus duomenu bazes modelis',
     modelOriginLocalUpload: 'Vietinis ikelimas',
+    modelOriginPhotogrammetry: 'Fotogrametrijos skenavimas',
+    modelOriginExternalPhotogrammetry: 'Isorinis fotogrametrijos skenavimas',
     modelOriginCloudUploadUnknown: 'Supabase ikelimas',
     modelOriginUploadedByYou: 'Ikelta jusu',
     modelOriginUploadedByUser: (user) => `Ikelta naudotojo ${user}`,
@@ -117,6 +172,35 @@ const i18n = {
     uploadButton: 'Prideti modeli',
     renameButton: 'Pervadinti modeli',
     deleteButton: 'Istrinti modeli',
+    scanOpenButton: 'Skenuoti kamera',
+    scanPanelTitle: 'Fotogrametrijos skenavimas',
+    scanStartCameraButton: 'Ijungti kamera',
+    scanRecordButton: 'Pradeti irasa',
+    scanStopButton: 'Stabdyti',
+    scanSubmitButton: 'Kurti zemo detalumo modeli',
+    scanCloseButton: 'Uzdaryti',
+    scanProgressLabel: 'Skenavimo eiga',
+    scanFramesValue: (count) => `${count} kadrai`,
+    scanDurationValue: (seconds) => `${seconds}s`,
+    scanInstructionIdle: 'Laikykite automobili centre ir ijunkite kamera.',
+    scanInstructionReady: 'Laikykite automobili centre, tada irasykite persidengiancius vaizdus.',
+    scanInstructionFront: 'Priekis: visas automobilis turi buti kadre.',
+    scanInstructionRight: 'Letai judekite aplink desine puse, islaikydami persidengima.',
+    scanInstructionBack: 'Galo kampas: islaikykite pastovu atstuma.',
+    scanInstructionLeft: 'Letai judekite aplink kaire puse, islaikydami persidengima.',
+    scanInstructionFinish: 'Grizkite prie priekio ir sustabdykite.',
+    scanStatusIdle: 'Galima pradeti.',
+    scanCameraRequest: 'Prasoma prieigos prie kameros...',
+    scanCameraReady: 'Kamera parengta.',
+    scanCameraUnavailable: 'Kamera sioje narsykleje nepasiekiama.',
+    scanCameraFail: (reason) => `Kameros klaida: ${reason}`,
+    scanRecording: 'Skenavimas irasomas...',
+    scanRecordingStopped: (frames) => `Irasyta kadru: ${frames}.`,
+    scanTooFewFrames: (min) => `Pries kuriant modeli uzfiksuokite bent ${min} kadrus.`,
+    scanPhotogrammetryInProgress: 'Kuriamas fotogrametrijos modelis...',
+    scanPhotogrammetryWaiting: (seconds) => `Nuotraukos vis dar derinamos (${seconds}s)...`,
+    scanPhotogrammetrySuccess: (name) => `Modelis sukurtas: ${name}.`,
+    scanPhotogrammetryFail: (reason) => `Fotogrametrija nepavyko: ${reason}`,
     authUsernameLabel: 'El. pastas',
     authPasswordLabel: 'Slaptazodis',
     authSignInButton: 'Prisijungti',
@@ -190,6 +274,20 @@ const uploadButton = document.querySelector('#upload-button');
 const renameButton = document.querySelector('#rename-button');
 const deleteButton = document.querySelector('#delete-button');
 const modelFeedback = document.querySelector('#model-feedback');
+const scanOpenButton = document.querySelector('#scan-open-button');
+const scanPanel = document.querySelector('#scan-panel');
+const scanPanelTitle = document.querySelector('#scan-panel-title');
+const scanVideo = document.querySelector('#scan-video');
+const scanInstruction = document.querySelector('#scan-instruction');
+const scanProgress = document.querySelector('#scan-progress');
+const scanStatus = document.querySelector('#scan-status');
+const scanFrameCount = document.querySelector('#scan-frame-count');
+const scanDuration = document.querySelector('#scan-duration');
+const scanStartCameraButton = document.querySelector('#scan-start-camera-button');
+const scanRecordButton = document.querySelector('#scan-record-button');
+const scanStopButton = document.querySelector('#scan-stop-button');
+const scanSubmitButton = document.querySelector('#scan-submit-button');
+const scanCloseButton = document.querySelector('#scan-close-button');
 const authSection = document.querySelector('#auth-section');
 const authStatus = document.querySelector('#auth-status');
 const authForm = document.querySelector('#auth-form');
@@ -224,6 +322,23 @@ let supabaseSession = null;
 let providerMode = supabaseConfigured ? 'supabase' : 'local';
 let loadSequence = 0;
 let supabaseSupportsUploaderEmail = null;
+let scanStream = null;
+let scanMediaRecorder = null;
+let scanVideoChunks = [];
+let scanVideoBlob = null;
+let scanFrames = [];
+let scanIsOpen = false;
+let scanIsRecording = false;
+let scanIsSubmitting = false;
+let scanStartedAt = 0;
+let scanElapsedMs = 0;
+let scanFrameTimerId = null;
+let scanProgressTimerId = null;
+let scanAutoStopTimerId = null;
+let scanInstructionKey = 'scanInstructionIdle';
+let scanStatusKey = 'scanStatusIdle';
+let scanStatusMeta = '';
+let photogrammetryResultBaseUrl = window.location.href;
 
 function isDefaultModel(model) {
   if (!model) return true;
@@ -306,6 +421,83 @@ function clearFeedback() {
   }
 }
 
+function getScanText(lang, key, meta) {
+  const text = i18n[lang][key];
+  if (typeof text === 'function') {
+    return text(meta);
+  }
+  return text || '';
+}
+
+function setScanInstruction(nextInstructionKey, meta = '') {
+  scanInstructionKey = nextInstructionKey;
+  if (scanInstruction) {
+    scanInstruction.textContent = getScanText(currentLang, scanInstructionKey, meta);
+  }
+}
+
+function setScanStatus(nextStatusKey, meta = '') {
+  scanStatusKey = nextStatusKey;
+  scanStatusMeta = meta;
+  if (scanStatus) {
+    scanStatus.textContent = getScanText(currentLang, scanStatusKey, scanStatusMeta);
+  }
+}
+
+function updateScanStats() {
+  if (scanFrameCount) {
+    scanFrameCount.textContent = i18n[currentLang].scanFramesValue(scanFrames.length);
+  }
+
+  if (scanDuration) {
+    const seconds = Math.ceil(scanElapsedMs / 1000);
+    scanDuration.textContent = i18n[currentLang].scanDurationValue(seconds);
+  }
+}
+
+function updateScanControls() {
+  const cameraSupported = Boolean(navigator.mediaDevices?.getUserMedia);
+  const hasCamera = Boolean(scanStream);
+  const hasEnoughFrames = scanFrames.length >= minScanFrames;
+  const hasAuthenticatedSession = !supabaseConfigured || Boolean(supabaseSession?.user);
+
+  if (scanStartCameraButton) {
+    scanStartCameraButton.disabled = scanIsSubmitting || scanIsRecording || hasCamera || !cameraSupported;
+  }
+
+  if (scanRecordButton) {
+    scanRecordButton.disabled = scanIsSubmitting || scanIsRecording || !hasCamera;
+  }
+
+  if (scanStopButton) {
+    scanStopButton.disabled = !scanIsRecording;
+  }
+
+  if (scanSubmitButton) {
+    scanSubmitButton.disabled =
+      scanIsSubmitting || scanIsRecording || !hasEnoughFrames || !hasAuthenticatedSession;
+  }
+
+  if (scanCloseButton) {
+    scanCloseButton.disabled = scanIsSubmitting;
+  }
+}
+
+function resetScanCaptureState() {
+  scanVideoChunks = [];
+  scanVideoBlob = null;
+  scanFrames = [];
+  scanElapsedMs = 0;
+  scanStartedAt = 0;
+
+  if (scanProgress) {
+    scanProgress.value = 0;
+  }
+
+  updateScanStats();
+  updateScanControls();
+}
+
 function updateUrlState() {
   params.set('lang', currentLang);
   if (selectedModelId === defaultModelId) {
@@ -356,6 +548,8 @@ function getModelOriginText(model) {
   const t = i18n[currentLang];
   if (!model) return t.modelOriginUnavailable;
   if (isDefaultModel(model)) return t.modelOriginDefault;
+  if (model.source === 'external-photogrammetry') return t.modelOriginExternalPhotogrammetry;
+  if (model.source === 'photogrammetry') return t.modelOriginPhotogrammetry;
 
   const currentUsername = getSessionUsername(supabaseSession);
   const uploadedBy = normalizeUsername(model.uploadedByEmail || model.uploadedBy || '');
@@ -433,13 +627,16 @@ function updateAuthUi() {
 function syncModelActions() {
   const selectedModel = getModelById(selectedModelId);
   const hasAuthenticatedSession = !supabaseConfigured || Boolean(supabaseSession?.user);
-  const canManage = uploadApiAvailable && hasAuthenticatedSession && !!selectedModel && !isDefaultModel(selectedModel);
+  const isExternalModel = selectedModel?.source === 'external-photogrammetry';
+  const canManage =
+    uploadApiAvailable && hasAuthenticatedSession && !!selectedModel && !isDefaultModel(selectedModel) && !isExternalModel;
 
   if (modelSelect) {
     modelSelect.disabled = availableModels.length < 2;
   }
 
   setModelActionsEnabled(canManage);
+  updateScanControls();
 
   if (modelNameInput) {
     modelNameInput.placeholder = i18n[currentLang].renamePlaceholder;
@@ -502,6 +699,38 @@ function applyLanguage() {
     deleteButton.textContent = t.deleteButton;
   }
 
+  if (scanOpenButton) {
+    scanOpenButton.textContent = t.scanOpenButton;
+  }
+
+  if (scanPanelTitle) {
+    scanPanelTitle.textContent = t.scanPanelTitle;
+  }
+
+  if (scanStartCameraButton) {
+    scanStartCameraButton.textContent = t.scanStartCameraButton;
+  }
+
+  if (scanRecordButton) {
+    scanRecordButton.textContent = t.scanRecordButton;
+  }
+
+  if (scanStopButton) {
+    scanStopButton.textContent = t.scanStopButton;
+  }
+
+  if (scanSubmitButton) {
+    scanSubmitButton.textContent = t.scanSubmitButton;
+  }
+
+  if (scanCloseButton) {
+    scanCloseButton.textContent = t.scanCloseButton;
+  }
+
+  if (scanProgress) {
+    scanProgress.setAttribute('aria-label', t.scanProgressLabel);
+  }
+
   if (authSignInButton) {
     authSignInButton.textContent = t.authSignInButton;
   }
@@ -533,6 +762,9 @@ function applyLanguage() {
   renderModelOptions();
   syncModelActions();
   updateAuthUi();
+  setScanInstruction(scanInstructionKey);
+  setScanStatus(scanStatusKey, scanStatusMeta);
+  updateScanStats();
   setStatus(statusKey, statusMeta);
 
   if (feedbackKey) {
@@ -661,6 +893,75 @@ function extractApiError(payload, statusCode) {
   return `HTTP ${statusCode}`;
 }
 
+function getModelFileExtension(assetPath) {
+  const cleanPath = String(assetPath || '').split(/[?#]/)[0].toLowerCase();
+  const dotIndex = cleanPath.lastIndexOf('.');
+  return dotIndex >= 0 ? cleanPath.slice(dotIndex + 1) : '';
+}
+
+function getModelFormat(modelEntry, assetPath) {
+  const explicitFormat = String(modelEntry?.format || '').toLowerCase();
+  if (explicitFormat === 'obj' || explicitFormat === 'glb' || explicitFormat === 'gltf') {
+    return explicitFormat;
+  }
+
+  const extension = getModelFileExtension(assetPath || modelEntry?.path || modelEntry?.storagePath);
+  if (extension === 'obj' || extension === 'glb' || extension === 'gltf') {
+    return extension;
+  }
+
+  return 'glb';
+}
+
+function getObjMaterialUrl(assetPath) {
+  const url = new URL(assetPath, window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.pathname = url.pathname.replace(/\.obj$/i, '.mtl');
+  return url.toString();
+}
+
+function getAssetDirectoryUrl(assetPath) {
+  const url = new URL(assetPath, window.location.href);
+  url.search = '';
+  url.hash = '';
+  const lastSlash = url.pathname.lastIndexOf('/');
+  url.pathname = lastSlash >= 0 ? url.pathname.slice(0, lastSlash + 1) : '/';
+  return url.toString();
+}
+
+function getAssetFileName(assetPath) {
+  const url = new URL(assetPath, window.location.href);
+  const parts = url.pathname.split('/');
+  return parts[parts.length - 1] || '';
+}
+
+async function loadObjAsset(assetPath) {
+  try {
+    const materialUrl = getObjMaterialUrl(assetPath);
+    const materials = await mtlLoader.loadAsync(materialUrl);
+    materials.preload();
+    objLoader.setMaterials(materials);
+    objLoader.setPath(getAssetDirectoryUrl(assetPath));
+    return objLoader.loadAsync(getAssetFileName(assetPath));
+  } catch (error) {
+    console.warn('OBJ material load failed; loading geometry only.', error);
+    objLoader.setMaterials(null);
+    objLoader.setPath('');
+    return objLoader.loadAsync(assetPath);
+  }
+}
+
+async function loadModelAsset(modelEntry, assetPath) {
+  const format = getModelFormat(modelEntry, assetPath);
+  if (format === 'obj') {
+    return loadObjAsset(assetPath);
+  }
+
+  const gltf = await loader.loadAsync(assetPath);
+  return gltf.scene;
+}
+
 function mapSupabaseRowToModel(row) {
   return {
     id: row.id,
@@ -766,12 +1067,11 @@ async function loadModel(modelEntry) {
     const label = isDefaultModel(modelEntry) ? modelPath : getModelDisplayName(modelEntry);
     setStatus('checkpoint2', label);
 
-    const gltf = await loader.loadAsync(modelPath);
+    const model = await loadModelAsset(modelEntry, modelPath);
     if (loadId !== loadSequence) {
       return;
     }
 
-    const model = gltf.scene;
     normalizeModel(model);
     removeActiveModel();
 
@@ -966,6 +1266,32 @@ async function uploadModelToSupabase(file, fallbackName) {
   return mapSupabaseRowToModel(data);
 }
 
+async function selectAndLoadCreatedModel(createdModel) {
+  await refreshModelLibrary();
+
+  if (!createdModel?.id) {
+    return;
+  }
+
+  if (!availableModels.some((model) => model.id === createdModel.id)) {
+    availableModels = [
+      defaultModel,
+      createdModel,
+      ...availableModels.filter((model) => model.id !== defaultModelId && model.id !== createdModel.id)
+    ];
+  }
+
+  selectedModelId = createdModel.id;
+  renderModelOptions();
+  syncModelActions();
+  updateUrlState();
+
+  const selectedModel = getModelById(selectedModelId);
+  if (selectedModel) {
+    await loadModel(selectedModel);
+  }
+}
+
 async function renameModelInLocalApi(modelId, nextName) {
   const response = await fetch(`/api/models/${encodeURIComponent(modelId)}`, {
     method: 'PATCH',
@@ -1059,19 +1385,7 @@ async function uploadModel(file) {
         ? await uploadModelToSupabase(file, fallbackName)
         : await uploadModelToLocalApi(file, fallbackName);
 
-    await refreshModelLibrary();
-
-    if (createdModel?.id && availableModels.some((model) => model.id === createdModel.id)) {
-      selectedModelId = createdModel.id;
-      renderModelOptions();
-      syncModelActions();
-      updateUrlState();
-
-      const selectedModel = getModelById(selectedModelId);
-      if (selectedModel) {
-        await loadModel(selectedModel);
-      }
-    }
+    await selectAndLoadCreatedModel(createdModel);
 
     setFeedback('uploadSuccess', createdModel?.name || fallbackName);
   } catch (error) {
@@ -1081,6 +1395,542 @@ async function uploadModel(file) {
     if (modelFileInput) {
       modelFileInput.value = '';
     }
+  }
+}
+
+function getSupportedVideoMimeType() {
+  if (!window.MediaRecorder) {
+    return '';
+  }
+
+  const candidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  return candidates.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) || '';
+}
+
+function getScanInstructionForProgress(progress) {
+  if (progress < 20) return 'scanInstructionFront';
+  if (progress < 45) return 'scanInstructionRight';
+  if (progress < 70) return 'scanInstructionBack';
+  if (progress < 92) return 'scanInstructionLeft';
+  return 'scanInstructionFinish';
+}
+
+function clearScanTimers() {
+  if (scanFrameTimerId) {
+    window.clearInterval(scanFrameTimerId);
+    scanFrameTimerId = null;
+  }
+
+  if (scanProgressTimerId) {
+    window.clearInterval(scanProgressTimerId);
+    scanProgressTimerId = null;
+  }
+
+  if (scanAutoStopTimerId) {
+    window.clearTimeout(scanAutoStopTimerId);
+    scanAutoStopTimerId = null;
+  }
+}
+
+async function openScanPanel() {
+  if (!scanPanel) return;
+
+  scanPanel.hidden = false;
+  scanIsOpen = true;
+  controls.enabled = false;
+  resetScanCaptureState();
+  setScanInstruction('scanInstructionIdle');
+  setScanStatus('scanStatusIdle');
+  updateScanControls();
+
+  await startScanCamera();
+}
+
+function closeScanPanel() {
+  if (scanIsSubmitting) return;
+
+  if (scanIsRecording) {
+    stopScanRecording();
+  }
+
+  stopScanCamera();
+  resetScanCaptureState();
+
+  if (scanPanel) {
+    scanPanel.hidden = true;
+  }
+
+  scanIsOpen = false;
+  controls.enabled = true;
+}
+
+async function startScanCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setScanStatus('scanCameraUnavailable');
+    updateScanControls();
+    return;
+  }
+
+  if (scanStream) {
+    updateScanControls();
+    return;
+  }
+
+  setScanStatus('scanCameraRequest');
+  updateScanControls();
+
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    });
+
+    if (scanVideo) {
+      scanVideo.srcObject = scanStream;
+      await scanVideo.play();
+    }
+
+    setScanInstruction('scanInstructionReady');
+    setScanStatus('scanCameraReady');
+  } catch (error) {
+    console.error(error);
+    scanStream = null;
+    setScanInstruction('scanInstructionIdle');
+    setScanStatus('scanCameraFail', error.message || 'Unknown error');
+  } finally {
+    updateScanControls();
+  }
+}
+
+function stopScanCamera() {
+  if (scanStream) {
+    for (const track of scanStream.getTracks()) {
+      track.stop();
+    }
+  }
+
+  scanStream = null;
+
+  if (scanVideo) {
+    scanVideo.pause();
+    scanVideo.srcObject = null;
+  }
+
+  updateScanControls();
+}
+
+async function startScanRecording() {
+  if (!scanStream) {
+    await startScanCamera();
+  }
+
+  if (!scanStream || scanIsRecording || scanIsSubmitting) {
+    return;
+  }
+
+  resetScanCaptureState();
+  scanIsRecording = true;
+  scanStartedAt = performance.now();
+  setScanStatus('scanRecording');
+  setScanInstruction('scanInstructionFront');
+
+  if (window.MediaRecorder) {
+    const mimeType = getSupportedVideoMimeType();
+    try {
+      scanMediaRecorder = new MediaRecorder(scanStream, mimeType ? { mimeType } : undefined);
+      scanMediaRecorder.addEventListener('dataavailable', (event) => {
+        if (event.data?.size) {
+          scanVideoChunks.push(event.data);
+        }
+      });
+      scanMediaRecorder.addEventListener('stop', () => {
+        if (scanVideoChunks.length) {
+          scanVideoBlob = new Blob(scanVideoChunks, {
+            type: scanMediaRecorder.mimeType || mimeType || 'video/webm'
+          });
+        }
+      });
+      scanMediaRecorder.start(1000);
+    } catch (error) {
+      console.warn('Video recording unavailable; continuing with captured frames.', error);
+      scanMediaRecorder = null;
+    }
+  }
+
+  captureScanFrame();
+  scanFrameTimerId = window.setInterval(captureScanFrame, scanFrameIntervalMs);
+  scanProgressTimerId = window.setInterval(updateScanRecordingProgress, 200);
+  scanAutoStopTimerId = window.setTimeout(stopScanRecording, scanCaptureDurationMs);
+  updateScanRecordingProgress();
+  updateScanControls();
+}
+
+function stopScanRecording() {
+  if (!scanIsRecording) return;
+
+  scanIsRecording = false;
+  scanElapsedMs = Math.min(performance.now() - scanStartedAt, scanCaptureDurationMs);
+  clearScanTimers();
+
+  if (scanMediaRecorder && scanMediaRecorder.state !== 'inactive') {
+    scanMediaRecorder.stop();
+  }
+
+  if (scanProgress) {
+    scanProgress.value = Math.min(100, (scanElapsedMs / scanCaptureDurationMs) * 100);
+  }
+
+  setScanInstruction('scanInstructionFinish');
+
+  if (scanFrames.length < minScanFrames) {
+    setScanStatus('scanTooFewFrames', minScanFrames);
+  } else {
+    setScanStatus('scanRecordingStopped', scanFrames.length);
+  }
+
+  updateScanStats();
+  updateScanControls();
+}
+
+function updateScanRecordingProgress() {
+  if (!scanIsRecording) {
+    updateScanStats();
+    return;
+  }
+
+  scanElapsedMs = Math.min(performance.now() - scanStartedAt, scanCaptureDurationMs);
+  const progress = Math.min(100, (scanElapsedMs / scanCaptureDurationMs) * 100);
+
+  if (scanProgress) {
+    scanProgress.value = progress;
+  }
+
+  const nextInstructionKey = getScanInstructionForProgress(progress);
+  if (nextInstructionKey !== scanInstructionKey) {
+    setScanInstruction(nextInstructionKey);
+  }
+
+  updateScanStats();
+
+  if (progress >= 100) {
+    stopScanRecording();
+  }
+}
+
+function captureScanFrame() {
+  if (!scanVideo || !scanVideo.videoWidth || !scanVideo.videoHeight || scanFrames.length >= maxScanFrames) {
+    return;
+  }
+
+  const sourceWidth = scanVideo.videoWidth;
+  const sourceHeight = scanVideo.videoHeight;
+  const scale = Math.min(scanMaxImageDimension / Math.max(sourceWidth, sourceHeight), 1);
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const frameCanvas = document.createElement('canvas');
+  frameCanvas.width = width;
+  frameCanvas.height = height;
+
+  const context = frameCanvas.getContext('2d');
+  if (!context) return;
+
+  context.drawImage(scanVideo, 0, 0, width, height);
+
+  const dataUrl = frameCanvas.toDataURL('image/jpeg', scanImageQuality);
+  const commaIndex = dataUrl.indexOf(',');
+  if (commaIndex < 0) return;
+
+  scanFrames.push({
+    index: scanFrames.length,
+    mimeType: 'image/jpeg',
+    dataBase64: dataUrl.slice(commaIndex + 1),
+    capturedAtMs: Math.round(Math.max(0, performance.now() - scanStartedAt)),
+    width,
+    height
+  });
+
+  updateScanStats();
+
+  if (scanFrames.length >= maxScanFrames && scanIsRecording) {
+    stopScanRecording();
+  }
+}
+
+function buildScanPayload(modelName) {
+  return {
+    name: modelName,
+    source: 'camera-photogrammetry',
+    capture: {
+      mode: 'photogrammetry-keyframes',
+      targetDetail: 'low',
+      durationMs: Math.round(scanElapsedMs),
+      frameCount: scanFrames.length,
+      videoMimeType: scanVideoBlob?.type || null,
+      videoSizeBytes: scanVideoBlob?.size || 0
+    },
+    frames: scanFrames.map((frame) => ({ ...frame }))
+  };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function getPhotogrammetryRequestUrl() {
+  return photogrammetryEndpoint || '/api/photogrammetry';
+}
+
+function resolvePhotogrammetryStatusUrl(statusUrl, requestUrl) {
+  if (!statusUrl) {
+    return '';
+  }
+
+  const baseUrl = new URL(requestUrl, window.location.href);
+  return new URL(statusUrl, baseUrl).toString();
+}
+
+async function readJsonResponse(response) {
+  return response.json().catch(() => ({}));
+}
+
+async function pollPhotogrammetryJob(statusUrl) {
+  const startedAt = performance.now();
+  const maxAttempts = 120;
+  photogrammetryResultBaseUrl = statusUrl;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    await delay(5000);
+
+    const elapsedSeconds = Math.round((performance.now() - startedAt) / 1000);
+    setScanStatus('scanPhotogrammetryWaiting', elapsedSeconds);
+
+    const response = await fetch(statusUrl, {
+      headers: {
+        Accept: 'application/json'
+      }
+    });
+    const payload = await readJsonResponse(response);
+
+    if (!response.ok) {
+      throw new Error(extractApiError(payload, response.status));
+    }
+
+    const state = String(payload.status || payload.state || '').toLowerCase();
+    if (state === 'failed' || state === 'error' || state === 'cancelled') {
+      throw new Error(payload.error || payload.message || 'Photogrammetry failed.');
+    }
+
+    if (
+      state === 'succeeded' ||
+      state === 'complete' ||
+      state === 'completed' ||
+      state === 'done' ||
+      payload.model ||
+      payload.dataBase64 ||
+      payload.glbBase64 ||
+      payload.modelUrl ||
+      payload.glbUrl
+    ) {
+      return payload.result || payload;
+    }
+  }
+
+  throw new Error('Photogrammetry timed out.');
+}
+
+async function submitPhotogrammetryScan(modelName) {
+  const requestUrl = getPhotogrammetryRequestUrl();
+  photogrammetryResultBaseUrl = requestUrl;
+  const response = await fetch(requestUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify(buildScanPayload(modelName))
+  });
+  const payload = await readJsonResponse(response);
+
+  if (!response.ok) {
+    throw new Error(extractApiError(payload, response.status));
+  }
+
+  const statusUrl = resolvePhotogrammetryStatusUrl(payload.statusUrl || payload.pollUrl, requestUrl);
+  const state = String(payload.status || payload.state || '').toLowerCase();
+  if (statusUrl && (response.status === 202 || state === 'queued' || state === 'processing')) {
+    return pollPhotogrammetryJob(statusUrl);
+  }
+
+  return payload.result || payload;
+}
+
+function resolveServiceAssetUrl(assetPath) {
+  if (!assetPath) {
+    return assetPath;
+  }
+
+  try {
+    const baseUrl = new URL(photogrammetryResultBaseUrl, window.location.href);
+    return new URL(assetPath, baseUrl).toString();
+  } catch {
+    return assetPath;
+  }
+}
+
+function isExternalAssetUrl(assetPath) {
+  if (!assetPath) {
+    return false;
+  }
+
+  try {
+    return new URL(assetPath, window.location.href).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function stripDataUriPrefix(value) {
+  const data = String(value || '').trim();
+  const commaIndex = data.indexOf(',');
+  return commaIndex >= 0 ? data.slice(commaIndex + 1) : data;
+}
+
+function ensureGlbFileName(fileName, fallbackName) {
+  const safeFileName = String(fileName || '').trim() || `${toFileSlug(fallbackName)}.glb`;
+  return safeFileName.toLowerCase().endsWith('.glb') ? safeFileName : `${safeFileName}.glb`;
+}
+
+function base64ToFile(dataBase64, fileName) {
+  const binary = atob(stripDataUriPrefix(dataBase64));
+  const bytes = new Uint8Array(binary.length);
+
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+
+  return new File([bytes], fileName, { type: 'model/gltf-binary' });
+}
+
+async function fetchGlbFileFromUrl(modelUrl, fileName) {
+  const response = await fetch(modelUrl);
+  if (!response.ok) {
+    throw new Error(`Model download failed with ${response.status}`);
+  }
+
+  const blob = await response.blob();
+  return new File([blob], fileName, { type: 'model/gltf-binary' });
+}
+
+async function assertGlbSignature(file) {
+  const header = await file.slice(0, 4).arrayBuffer();
+  if (header.byteLength < 4 || new DataView(header).getUint32(0, true) !== 0x46546c67) {
+    throw new Error('Photogrammetry service did not return a valid GLB file.');
+  }
+}
+
+async function persistPhotogrammetryResult(result, fallbackName) {
+  const payload = result?.result && typeof result.result === 'object' ? result.result : result;
+  const modelPayload = payload?.model && typeof payload.model === 'object' ? payload.model : payload;
+
+  if (modelPayload?.id && (modelPayload.path || modelPayload.storagePath)) {
+    const shouldResolvePath = modelPayload.path && !modelPayload.storagePath;
+    const resolvedPath = shouldResolvePath ? resolveServiceAssetUrl(modelPayload.path) : modelPayload.path;
+    const isExternalPath = shouldResolvePath && isExternalAssetUrl(resolvedPath);
+    return {
+      ...modelPayload,
+      source: isExternalPath ? 'external-photogrammetry' : modelPayload.source || 'photogrammetry',
+      path: resolvedPath,
+      assetRoot: shouldResolvePath ? resolveServiceAssetUrl(modelPayload.assetRoot) : modelPayload.assetRoot
+    };
+  }
+
+  const dataBase64 =
+    modelPayload?.dataBase64 ||
+    modelPayload?.modelDataBase64 ||
+    modelPayload?.glbBase64 ||
+    payload?.dataBase64 ||
+    payload?.glbBase64;
+  const modelUrl =
+    modelPayload?.modelUrl ||
+    modelPayload?.url ||
+    modelPayload?.glbUrl ||
+    payload?.modelUrl ||
+    payload?.glbUrl;
+  const modelName = normalizeModelName(modelPayload?.name || payload?.name || fallbackName);
+  const fileName = ensureGlbFileName(modelPayload?.fileName || payload?.fileName, modelName);
+
+  let file = null;
+  if (dataBase64) {
+    file = base64ToFile(dataBase64, fileName);
+  } else if (modelUrl) {
+    file = await fetchGlbFileFromUrl(modelUrl, fileName);
+  }
+
+  if (!file) {
+    throw new Error('Photogrammetry service did not return a GLB file.');
+  }
+
+  if (file.size > maxUploadBytes) {
+    const maxMb = maxUploadBytes / (1024 * 1024);
+    throw new Error(`Model exceeds the ${maxMb}MB limit.`);
+  }
+
+  await assertGlbSignature(file);
+
+  return providerMode === 'supabase'
+    ? uploadModelToSupabase(file, modelName)
+    : uploadModelToLocalApi(file, modelName);
+}
+
+async function createModelFromScan() {
+  if (scanFrames.length < minScanFrames) {
+    setScanStatus('scanTooFewFrames', minScanFrames);
+    return;
+  }
+
+  if (providerMode === 'supabase' && !supabaseSession?.user) {
+    setFeedback('authRequired');
+    setScanStatus('authRequired');
+    updateScanControls();
+    return;
+  }
+
+  const datePart = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const modelName = normalizeModelName(`Photogrammetry Scan ${datePart}`);
+
+  scanIsSubmitting = true;
+  setScanStatus('scanPhotogrammetryInProgress');
+  updateScanControls();
+  stopScanCamera();
+
+  try {
+    const result = await submitPhotogrammetryScan(modelName);
+    const createdModel = await persistPhotogrammetryResult(result, modelName);
+    await selectAndLoadCreatedModel(createdModel);
+
+    const displayName = createdModel?.name || modelName;
+    setFeedback('uploadSuccess', displayName);
+    setScanStatus('scanPhotogrammetrySuccess', displayName);
+    resetScanCaptureState();
+
+    if (scanPanel) {
+      scanPanel.hidden = true;
+    }
+
+    scanIsOpen = false;
+    controls.enabled = true;
+  } catch (error) {
+    console.error(error);
+    setScanStatus('scanPhotogrammetryFail', error.message || 'Unknown error');
+  } finally {
+    scanIsSubmitting = false;
+    updateScanControls();
   }
 }
 
@@ -1401,6 +2251,8 @@ turntableGroup.position.y = 0.235;
 scene.add(turntableGroup);
 
 const loader = new GLTFLoader();
+const objLoader = new OBJLoader();
+const mtlLoader = new MTLLoader();
 
 if (langToggle) {
   langToggle.addEventListener('click', () => {
@@ -1442,6 +2294,50 @@ if (uploadForm) {
   });
 }
 
+if (scanOpenButton) {
+  scanOpenButton.addEventListener('click', () => {
+    openScanPanel().catch((error) => {
+      console.error(error);
+      setScanStatus('scanCameraFail', error.message || 'Unknown error');
+    });
+  });
+}
+
+if (scanStartCameraButton) {
+  scanStartCameraButton.addEventListener('click', () => {
+    startScanCamera().catch((error) => {
+      console.error(error);
+      setScanStatus('scanCameraFail', error.message || 'Unknown error');
+    });
+  });
+}
+
+if (scanRecordButton) {
+  scanRecordButton.addEventListener('click', () => {
+    startScanRecording().catch((error) => {
+      console.error(error);
+      setScanStatus('scanCameraFail', error.message || 'Unknown error');
+    });
+  });
+}
+
+if (scanStopButton) {
+  scanStopButton.addEventListener('click', stopScanRecording);
+}
+
+if (scanSubmitButton) {
+  scanSubmitButton.addEventListener('click', () => {
+    createModelFromScan().catch((error) => {
+      console.error(error);
+      setScanStatus('scanPhotogrammetryFail', error.message || 'Unknown error');
+    });
+  });
+}
+
+if (scanCloseButton) {
+  scanCloseButton.addEventListener('click', closeScanPanel);
+}
+
 if (renameForm) {
   renameForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1473,6 +2369,12 @@ if (authSignOutButton) {
     await signOutFromSupabase();
   });
 }
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && scanIsOpen && !scanIsSubmitting) {
+    closeScanPanel();
+  }
+});
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;

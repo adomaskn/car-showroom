@@ -54,6 +54,9 @@
           Add model
         </button>
       </form>
+      <button id="scan-open-button" type="button">
+        Scan with camera
+      </button>
       <form id="rename-form">
         <label id="model-rename-label" for="model-name-input">
           Model name
@@ -67,6 +70,41 @@
         Delete model
       </button>
       <p id="model-feedback" aria-live="polite"></p>
+    </section>
+    <section id="scan-panel" role="dialog" aria-modal="true" aria-labelledby="scan-panel-title" hidden>
+      <div id="scan-dialog">
+        <div id="scan-preview-shell">
+          <video id="scan-video" autoplay muted playsinline></video>
+          <div id="scan-reticle" aria-hidden="true"></div>
+          <p id="scan-instruction" aria-live="polite">
+            Center the car and start camera.
+          </p>
+          <progress id="scan-progress" max="100" value="0" aria-label="Scan progress"></progress>
+        </div>
+        <div id="scan-controls">
+          <h2 id="scan-panel-title">Photogrammetry Scan</h2>
+          <p id="scan-status" aria-live="polite"></p>
+          <div id="scan-stats" aria-live="polite">
+            <span id="scan-frame-count">0 frames</span>
+            <span id="scan-duration">0s</span>
+          </div>
+          <button id="scan-start-camera-button" type="button">
+            Start camera
+          </button>
+          <button id="scan-record-button" type="button">
+            Record scan
+          </button>
+          <button id="scan-stop-button" type="button">
+            Stop
+          </button>
+          <button id="scan-submit-button" type="button">
+            Build low-poly model
+          </button>
+          <button id="scan-close-button" type="button">
+            Close
+          </button>
+        </div>
+      </div>
     </section>
     <div id="status">Loading 3D showroom...</div>
     <script type="module" src="/src/main.js"></script>
