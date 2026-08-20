@@ -24,12 +24,12 @@ const defaultModelPath = `${import.meta.env.BASE_URL}models/cars/car.glb`;
 const defaultModelId = 'default-car';
 const maxUploadBytes = 40 * 1024 * 1024;
 const maxModelNameLength = 80;
-const scanCaptureDurationMs = 24 * 1000;
-const scanFrameIntervalMs = 800;
+const scanCaptureDurationMs = 32 * 1000;
+const scanFrameIntervalMs = 900;
 const minScanFrames = 12;
-const maxScanFrames = 32;
-const scanMaxImageDimension = 1024;
-const scanImageQuality = 0.86;
+const maxScanFrames = 36;
+const scanMaxImageDimension = 1280;
+const scanImageQuality = 0.9;
 const minPasswordLength = 8;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -42,6 +42,7 @@ const photogrammetryEndpoint = normalizeOptionalUrl(
   import.meta.env.VITE_RECONSTRUCTION_API_URL ||
   ''
 );
+const usesLocalPhotogrammetryEndpoint = !photogrammetryEndpoint;
 const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 const i18n = {
@@ -82,9 +83,9 @@ const i18n = {
     scanProgressLabel: 'Scan progress',
     scanFramesValue: (count) => `${count} frame${count === 1 ? '' : 's'}`,
     scanDurationValue: (seconds) => `${seconds}s`,
-    scanInstructionIdle: 'Center the car and start camera.',
-    scanInstructionReady: 'Keep the car centered, then record overlapping views.',
-    scanInstructionFront: 'Front: keep the full car in frame.',
+    scanInstructionIdle: 'Center the object and start camera.',
+    scanInstructionReady: 'Keep the object centered, then record overlapping views.',
+    scanInstructionFront: 'Front: keep the full object in frame.',
     scanInstructionRight: 'Move slowly around the right side with steady overlap.',
     scanInstructionBack: 'Back angle: keep steady distance.',
     scanInstructionLeft: 'Move slowly around the left side with steady overlap.',
@@ -101,6 +102,22 @@ const i18n = {
     scanPhotogrammetryWaiting: (seconds) => `Still matching photos (${seconds}s)...`,
     scanPhotogrammetrySuccess: (name) => `Created model: ${name}.`,
     scanPhotogrammetryFail: (reason) => `Photogrammetry failed: ${reason}`,
+    scanDebugStageIdle: 'Stage: idle',
+    scanDebugStageCamera: 'Stage: camera ready',
+    scanDebugStageRecording: 'Stage: recording',
+    scanDebugStageReady: 'Stage: ready to build',
+    scanDebugStageSubmitting: 'Stage: building model',
+    scanDebugActionStartCamera: 'Action: start camera',
+    scanDebugActionRecord: 'Action: record a slow full circle',
+    scanDebugActionStop: 'Action: tap Stop when you have enough overlap',
+    scanDebugActionBuild: 'Action: tap Build low-poly model',
+    scanDebugActionWait: 'Action: keep this page open',
+    scanDebugActionFix: 'Action: fix the message below',
+    scanDebugDetail: (frames, min, width, height, dropped) =>
+      `Frames: ${frames}/${min}${width && height ? `, latest ${width}x${height}` : ''}${
+        dropped ? `, dropped ${dropped}` : ''
+      }`,
+    scanDebugError: (reason) => `Error: ${reason}`,
     authUsernameLabel: 'Email',
     authPasswordLabel: 'Password',
     authSignInButton: 'Sign in',
@@ -182,9 +199,9 @@ const i18n = {
     scanProgressLabel: 'Skenavimo eiga',
     scanFramesValue: (count) => `${count} kadrai`,
     scanDurationValue: (seconds) => `${seconds}s`,
-    scanInstructionIdle: 'Laikykite automobili centre ir ijunkite kamera.',
-    scanInstructionReady: 'Laikykite automobili centre, tada irasykite persidengiancius vaizdus.',
-    scanInstructionFront: 'Priekis: visas automobilis turi buti kadre.',
+    scanInstructionIdle: 'Laikykite objekta centre ir ijunkite kamera.',
+    scanInstructionReady: 'Laikykite objekta centre, tada irasykite persidengiancius vaizdus.',
+    scanInstructionFront: 'Priekis: visas objektas turi buti kadre.',
     scanInstructionRight: 'Letai judekite aplink desine puse, islaikydami persidengima.',
     scanInstructionBack: 'Galo kampas: islaikykite pastovu atstuma.',
     scanInstructionLeft: 'Letai judekite aplink kaire puse, islaikydami persidengima.',
@@ -201,6 +218,22 @@ const i18n = {
     scanPhotogrammetryWaiting: (seconds) => `Nuotraukos vis dar derinamos (${seconds}s)...`,
     scanPhotogrammetrySuccess: (name) => `Modelis sukurtas: ${name}.`,
     scanPhotogrammetryFail: (reason) => `Fotogrametrija nepavyko: ${reason}`,
+    scanDebugStageIdle: 'Etapas: laukia',
+    scanDebugStageCamera: 'Etapas: kamera paruosta',
+    scanDebugStageRecording: 'Etapas: irasoma',
+    scanDebugStageReady: 'Etapas: galima kurti',
+    scanDebugStageSubmitting: 'Etapas: kuriamas modelis',
+    scanDebugActionStartCamera: 'Veiksmas: ijunkite kamera',
+    scanDebugActionRecord: 'Veiksmas: letai apeikite pilna rata',
+    scanDebugActionStop: 'Veiksmas: spauskite Stabdyti, kai uztenka persidengimo',
+    scanDebugActionBuild: 'Veiksmas: spauskite Kurti zemo detalumo modeli',
+    scanDebugActionWait: 'Veiksmas: laikykite si puslapi atidaryta',
+    scanDebugActionFix: 'Veiksmas: sutvarkykite zemiau parodyta pranesima',
+    scanDebugDetail: (frames, min, width, height, dropped) =>
+      `Kadrai: ${frames}/${min}${width && height ? `, paskutinis ${width}x${height}` : ''}${
+        dropped ? `, praleista ${dropped}` : ''
+      }`,
+    scanDebugError: (reason) => `Klaida: ${reason}`,
     authUsernameLabel: 'El. pastas',
     authPasswordLabel: 'Slaptazodis',
     authSignInButton: 'Prisijungti',
@@ -283,6 +316,10 @@ const scanProgress = document.querySelector('#scan-progress');
 const scanStatus = document.querySelector('#scan-status');
 const scanFrameCount = document.querySelector('#scan-frame-count');
 const scanDuration = document.querySelector('#scan-duration');
+const scanDebugStage = document.querySelector('#scan-debug-stage');
+const scanDebugAction = document.querySelector('#scan-debug-action');
+const scanDebugDetail = document.querySelector('#scan-debug-detail');
+const scanDebugError = document.querySelector('#scan-debug-error');
 const scanStartCameraButton = document.querySelector('#scan-start-camera-button');
 const scanRecordButton = document.querySelector('#scan-record-button');
 const scanStopButton = document.querySelector('#scan-stop-button');
@@ -327,6 +364,7 @@ let scanMediaRecorder = null;
 let scanVideoChunks = [];
 let scanVideoBlob = null;
 let scanFrames = [];
+let scanDroppedFrameCount = 0;
 let scanIsOpen = false;
 let scanIsRecording = false;
 let scanIsSubmitting = false;
@@ -442,6 +480,7 @@ function setScanStatus(nextStatusKey, meta = '') {
   if (scanStatus) {
     scanStatus.textContent = getScanText(currentLang, scanStatusKey, scanStatusMeta);
   }
+  updateScanDebug();
 }
 
 function updateScanStats() {
@@ -453,13 +492,110 @@ function updateScanStats() {
     const seconds = Math.ceil(scanElapsedMs / 1000);
     scanDuration.textContent = i18n[currentLang].scanDurationValue(seconds);
   }
+
+  updateScanDebug();
+}
+
+function getScanBlockingErrorText() {
+  const blockingStatusKeys = new Set([
+    'authRequired',
+    'scanCameraUnavailable',
+    'scanCameraFail',
+    'scanPhotogrammetryFail',
+    'scanTooFewFrames'
+  ]);
+
+  if (!blockingStatusKeys.has(scanStatusKey)) {
+    return '';
+  }
+
+  return getScanText(currentLang, scanStatusKey, scanStatusMeta);
+}
+
+function getScanDebugState() {
+  const errorText = getScanBlockingErrorText();
+
+  if (errorText) {
+    return {
+      stageKey: scanIsSubmitting ? 'scanDebugStageSubmitting' : 'scanDebugStageIdle',
+      actionKey: 'scanDebugActionFix',
+      errorText
+    };
+  }
+
+  if (scanIsSubmitting) {
+    return {
+      stageKey: 'scanDebugStageSubmitting',
+      actionKey: 'scanDebugActionWait',
+      errorText: ''
+    };
+  }
+
+  if (scanIsRecording) {
+    return {
+      stageKey: 'scanDebugStageRecording',
+      actionKey: 'scanDebugActionStop',
+      errorText: ''
+    };
+  }
+
+  if (scanFrames.length >= minScanFrames) {
+    return {
+      stageKey: 'scanDebugStageReady',
+      actionKey: 'scanDebugActionBuild',
+      errorText: ''
+    };
+  }
+
+  if (scanStream) {
+    return {
+      stageKey: 'scanDebugStageCamera',
+      actionKey: 'scanDebugActionRecord',
+      errorText: ''
+    };
+  }
+
+  return {
+    stageKey: 'scanDebugStageIdle',
+    actionKey: 'scanDebugActionStartCamera',
+    errorText: ''
+  };
+}
+
+function updateScanDebug() {
+  const t = i18n[currentLang];
+  const latestFrame = scanFrames[scanFrames.length - 1];
+  const debugState = getScanDebugState();
+
+  if (scanDebugStage) {
+    scanDebugStage.textContent = t[debugState.stageKey];
+  }
+
+  if (scanDebugAction) {
+    scanDebugAction.textContent = t[debugState.actionKey];
+  }
+
+  if (scanDebugDetail) {
+    scanDebugDetail.textContent = t.scanDebugDetail(
+      scanFrames.length,
+      minScanFrames,
+      latestFrame?.width || 0,
+      latestFrame?.height || 0,
+      scanDroppedFrameCount
+    );
+  }
+
+  if (scanDebugError) {
+    scanDebugError.hidden = !debugState.errorText;
+    scanDebugError.textContent = debugState.errorText ? t.scanDebugError(debugState.errorText) : '';
+  }
 }
 
 function updateScanControls() {
   const cameraSupported = Boolean(navigator.mediaDevices?.getUserMedia);
   const hasCamera = Boolean(scanStream);
   const hasEnoughFrames = scanFrames.length >= minScanFrames;
-  const hasAuthenticatedSession = !supabaseConfigured || Boolean(supabaseSession?.user);
+  const canSubmitScan = usesLocalPhotogrammetryEndpoint || !supabaseConfigured || Boolean(supabaseSession?.user);
 
   if (scanStartCameraButton) {
     scanStartCameraButton.disabled = scanIsSubmitting || scanIsRecording || hasCamera || !cameraSupported;
@@ -474,8 +610,7 @@ function updateScanControls() {
   }
 
   if (scanSubmitButton) {
-    scanSubmitButton.disabled =
-      scanIsSubmitting || scanIsRecording || !hasEnoughFrames || !hasAuthenticatedSession;
+    scanSubmitButton.disabled = scanIsSubmitting || scanIsRecording || !hasEnoughFrames || !canSubmitScan;
   }
 
   if (scanCloseButton) {
@@ -484,9 +619,11 @@ function updateScanControls() {
 }
 
 function resetScanCaptureState() {
+  scanMediaRecorder = null;
   scanVideoChunks = [];
   scanVideoBlob = null;
   scanFrames = [];
+  scanDroppedFrameCount = 0;
   scanElapsedMs = 0;
   scanStartedAt = 0;
 
@@ -913,6 +1050,18 @@ function getModelFormat(modelEntry, assetPath) {
   return 'glb';
 }
 
+function hasDirectModelPath(model) {
+  return typeof model?.path === 'string' && Boolean(model.path.trim());
+}
+
+function hasSupabaseStoragePath(model) {
+  return typeof model?.storagePath === 'string' && Boolean(model.storagePath.trim());
+}
+
+function shouldUseSupabaseModelApi(model) {
+  return hasSupabaseStoragePath(model);
+}
+
 function getObjMaterialUrl(assetPath) {
   const url = new URL(assetPath, window.location.href);
   url.search = '';
@@ -1031,14 +1180,34 @@ async function fetchSupabaseModels() {
   return Array.isArray(data) ? data.map(mapSupabaseRowToModel) : [];
 }
 
+function mergeModelLists(...modelLists) {
+  const mergedModels = [];
+  const seenIds = new Set();
+
+  for (const model of [defaultModel, ...modelLists.flat()]) {
+    if (!model?.id || seenIds.has(model.id)) {
+      continue;
+    }
+
+    seenIds.add(model.id);
+    mergedModels.push(model);
+  }
+
+  return mergedModels;
+}
+
 async function resolveModelAssetPath(model) {
   if (isDefaultModel(model)) {
     return model.path;
   }
 
-  if (providerMode === 'supabase') {
-    if (!supabaseClient || !model.storagePath) {
-      throw new Error('Missing storage path for selected cloud model.');
+  if (hasDirectModelPath(model)) {
+    return model.path;
+  }
+
+  if (hasSupabaseStoragePath(model)) {
+    if (!supabaseClient) {
+      throw new Error('Supabase is not configured for this model.');
     }
 
     const { data, error } = await supabaseClient.storage
@@ -1056,7 +1225,7 @@ async function resolveModelAssetPath(model) {
     return data.signedUrl;
   }
 
-  return model.path;
+  throw new Error('Selected model does not include a loadable asset path.');
 }
 
 async function loadModel(modelEntry) {
@@ -1087,42 +1256,48 @@ async function loadModel(modelEntry) {
 
 async function refreshModelLibrary() {
   if (providerMode === 'supabase') {
-    if (!supabaseSession?.user) {
-      availableModels = [defaultModel];
-      selectedModelId = defaultModelId;
-      uploadApiAvailable = false;
-      setUploadControlsEnabled(false);
-      renderModelOptions();
-      syncModelActions();
-      updateUrlState();
-      setFeedback('authRequired');
-      return;
+    let cloudModels = [];
+    let localModels = [];
+    let cloudAvailable = false;
+    let localAvailable = false;
+
+    if (supabaseSession?.user) {
+      try {
+        cloudModels = await fetchSupabaseModels();
+        cloudAvailable = true;
+        if (feedbackKey === 'authRequired' || feedbackKey === 'cloudLibraryLoadFail') {
+          clearFeedback();
+        }
+      } catch (error) {
+        console.error(error);
+        setFeedback('cloudLibraryLoadFail', error.message || 'Unknown error');
+      }
     }
 
-    try {
-      const cloudModels = await fetchSupabaseModels();
-      availableModels = [defaultModel, ...cloudModels];
-      uploadApiAvailable = true;
-      setUploadControlsEnabled(true);
-      if (feedbackKey === 'authRequired' || feedbackKey === 'cloudLibraryLoadFail') {
-        clearFeedback();
+    if (usesLocalPhotogrammetryEndpoint) {
+      try {
+        localModels = await fetchLocalModels();
+        localAvailable = true;
+        if (feedbackKey === 'authRequired' && localModels.length) {
+          clearFeedback();
+        }
+      } catch (error) {
+        console.warn('Local model API is unavailable.', error);
       }
-    } catch (error) {
-      console.error(error);
-      availableModels = [defaultModel];
+    }
+
+    availableModels = mergeModelLists(cloudModels, localModels);
+    uploadApiAvailable = cloudAvailable;
+    setUploadControlsEnabled(cloudAvailable);
+
+    if (!supabaseSession?.user && !localAvailable) {
       selectedModelId = defaultModelId;
-      uploadApiAvailable = false;
-      setUploadControlsEnabled(false);
-      renderModelOptions();
-      syncModelActions();
-      updateUrlState();
-      setFeedback('cloudLibraryLoadFail', error.message || 'Unknown error');
-      return;
+      setFeedback('authRequired');
     }
   } else {
     try {
       const localModels = await fetchLocalModels();
-      availableModels = [defaultModel, ...localModels];
+      availableModels = mergeModelLists(localModels);
       uploadApiAvailable = true;
       setUploadControlsEnabled(true);
       if (feedbackKey === 'uploadUnavailable') {
@@ -1484,8 +1659,8 @@ async function startScanCamera() {
       audio: false,
       video: {
         facingMode: { ideal: 'environment' },
-        width: { ideal: 1280 },
-        height: { ideal: 720 }
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
       }
     });
 
@@ -1537,29 +1712,6 @@ async function startScanRecording() {
   scanStartedAt = performance.now();
   setScanStatus('scanRecording');
   setScanInstruction('scanInstructionFront');
-
-  if (window.MediaRecorder) {
-    const mimeType = getSupportedVideoMimeType();
-    try {
-      scanMediaRecorder = new MediaRecorder(scanStream, mimeType ? { mimeType } : undefined);
-      scanMediaRecorder.addEventListener('dataavailable', (event) => {
-        if (event.data?.size) {
-          scanVideoChunks.push(event.data);
-        }
-      });
-      scanMediaRecorder.addEventListener('stop', () => {
-        if (scanVideoChunks.length) {
-          scanVideoBlob = new Blob(scanVideoChunks, {
-            type: scanMediaRecorder.mimeType || mimeType || 'video/webm'
-          });
-        }
-      });
-      scanMediaRecorder.start(1000);
-    } catch (error) {
-      console.warn('Video recording unavailable; continuing with captured frames.', error);
-      scanMediaRecorder = null;
-    }
-  }
 
   captureScanFrame();
   scanFrameTimerId = window.setInterval(captureScanFrame, scanFrameIntervalMs);
@@ -1622,7 +1774,15 @@ function updateScanRecordingProgress() {
 }
 
 function captureScanFrame() {
-  if (!scanVideo || !scanVideo.videoWidth || !scanVideo.videoHeight || scanFrames.length >= maxScanFrames) {
+  if (
+    !scanVideo ||
+    scanVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+    !scanVideo.videoWidth ||
+    !scanVideo.videoHeight ||
+    scanFrames.length >= maxScanFrames
+  ) {
+    scanDroppedFrameCount += 1;
+    updateScanStats();
     return;
   }
 
@@ -1638,16 +1798,37 @@ function captureScanFrame() {
   const context = frameCanvas.getContext('2d');
   if (!context) return;
 
-  context.drawImage(scanVideo, 0, 0, width, height);
+  try {
+    context.drawImage(scanVideo, 0, 0, width, height);
+  } catch (error) {
+    console.warn('Scan frame capture failed.', error);
+    scanDroppedFrameCount += 1;
+    updateScanStats();
+    return;
+  }
 
-  const dataUrl = frameCanvas.toDataURL('image/jpeg', scanImageQuality);
+  let dataUrl = '';
+  try {
+    dataUrl = frameCanvas.toDataURL('image/jpeg', scanImageQuality);
+  } catch (error) {
+    console.warn('Scan frame export failed.', error);
+    scanDroppedFrameCount += 1;
+    updateScanStats();
+    return;
+  }
+
   const commaIndex = dataUrl.indexOf(',');
-  if (commaIndex < 0) return;
+  const dataBase64 = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1).trim() : '';
+  if (!dataBase64) {
+    scanDroppedFrameCount += 1;
+    updateScanStats();
+    return;
+  }
 
   scanFrames.push({
     index: scanFrames.length,
     mimeType: 'image/jpeg',
-    dataBase64: dataUrl.slice(commaIndex + 1),
+    dataBase64,
     capturedAtMs: Math.round(Math.max(0, performance.now() - scanStartedAt)),
     width,
     height
@@ -1661,6 +1842,14 @@ function captureScanFrame() {
 }
 
 function buildScanPayload(modelName) {
+  const frames = scanFrames
+    .filter((frame) => frame && typeof frame.dataBase64 === 'string' && frame.dataBase64.trim())
+    .map((frame, index) => ({
+      ...frame,
+      index,
+      dataBase64: frame.dataBase64.trim()
+    }));
+
   return {
     name: modelName,
     source: 'camera-photogrammetry',
@@ -1668,11 +1857,11 @@ function buildScanPayload(modelName) {
       mode: 'photogrammetry-keyframes',
       targetDetail: 'low',
       durationMs: Math.round(scanElapsedMs),
-      frameCount: scanFrames.length,
+      frameCount: frames.length,
       videoMimeType: scanVideoBlob?.type || null,
       videoSizeBytes: scanVideoBlob?.size || 0
     },
-    frames: scanFrames.map((frame) => ({ ...frame }))
+    frames
   };
 }
 
@@ -1894,7 +2083,7 @@ async function createModelFromScan() {
     return;
   }
 
-  if (providerMode === 'supabase' && !supabaseSession?.user) {
+  if (!usesLocalPhotogrammetryEndpoint && providerMode === 'supabase' && !supabaseSession?.user) {
     setFeedback('authRequired');
     setScanStatus('authRequired');
     updateScanControls();
@@ -1951,7 +2140,7 @@ async function renameSelectedModel() {
 
   try {
     const renamedModel =
-      providerMode === 'supabase'
+      shouldUseSupabaseModelApi(selectedModel)
         ? await renameModelInSupabase(selectedModel.id, nextName)
         : await renameModelInLocalApi(selectedModel.id, nextName);
 
@@ -1993,7 +2182,7 @@ async function deleteSelectedModel() {
   const deletedWasActive = activeModelId === deletedId;
 
   try {
-    if (providerMode === 'supabase') {
+    if (shouldUseSupabaseModelApi(selectedModel)) {
       await deleteModelInSupabase(selectedModel);
     } else {
       await deleteModelInLocalApi(selectedModel.id);

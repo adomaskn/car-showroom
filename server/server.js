@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
@@ -18,6 +19,8 @@ const dataFile = path.join(dataDir, 'models.json');
 const uploadDir = path.join(projectRoot, 'public', 'models', 'uploads');
 const distDir = path.join(projectRoot, 'dist');
 const blenderObjToGlbScript = path.join(__dirname, 'scripts', 'obj-to-glb.py');
+const blenderFramesToPreviewScript = path.join(__dirname, 'scripts', 'frames-to-preview-glb.py');
+const blenderFramesToReliefScript = path.join(__dirname, 'scripts', 'frames-to-relief-glb.py');
 
 const appBasePath = '/car-showroom';
 const maxUploadBytes = 40 * 1024 * 1024;
@@ -34,10 +37,10 @@ const photogrammetryRequestTimeoutMs = Math.max(
 const minPhotogrammetryFrames = Math.max(1, Number(process.env.PHOTOGRAMMETRY_MIN_FRAMES || 12));
 const maxPhotogrammetryFrames = Math.max(
   minPhotogrammetryFrames,
-  Number(process.env.PHOTOGRAMMETRY_MAX_FRAMES || 32)
+  Number(process.env.PHOTOGRAMMETRY_MAX_FRAMES || 36)
 );
 const maxPhotogrammetryPayloadBytes =
-  Math.max(1, Number(process.env.PHOTOGRAMMETRY_MAX_PAYLOAD_MB || 24)) * 1024 * 1024;
+  Math.max(1, Number(process.env.PHOTOGRAMMETRY_MAX_PAYLOAD_MB || 64)) * 1024 * 1024;
 const meshroomBatchPath = (process.env.MESHROOM_BATCH_PATH || '').trim().replace(/^["']|["']$/g, '');
 const blenderPath = (process.env.BLENDER_PATH || '').trim().replace(/^["']|["']$/g, '');
 const configuredPhotogrammetryWorkDir =
@@ -45,7 +48,26 @@ const configuredPhotogrammetryWorkDir =
 const photogrammetryWorkDir = path.resolve(
   path.isAbsolute(configuredPhotogrammetryWorkDir) ? configuredPhotogrammetryWorkDir : path.join(projectRoot, configuredPhotogrammetryWorkDir)
 );
+const photogrammetryPipeline = (process.env.PHOTOGRAMMETRY_PIPELINE || 'photogrammetryDraft').trim();
+const photogrammetryLocalMode = (process.env.PHOTOGRAMMETRY_LOCAL_MODE || 'meshroom').trim().toLowerCase();
+const photogrammetryFallbackMode = (process.env.PHOTOGRAMMETRY_FALLBACK_MODE || 'photoRelief')
+  .trim()
+  .toLowerCase();
 const photogrammetryDownscale = String(process.env.PHOTOGRAMMETRY_DOWNSCALE || '4').trim();
+const photogrammetryMaxThreads = Math.max(1, Number(process.env.PHOTOGRAMMETRY_MAX_THREADS || 1));
+const photogrammetryDescriberTypes = (process.env.PHOTOGRAMMETRY_DESCRIBER_TYPES || 'sift').trim();
+const photogrammetryDescriberPreset = (process.env.PHOTOGRAMMETRY_DESCRIBER_PRESET || 'low').trim();
+const photogrammetryDescriberQuality = (process.env.PHOTOGRAMMETRY_DESCRIBER_QUALITY || 'low').trim();
+const photogrammetryMaxFeatures = Math.max(0, Number(process.env.PHOTOGRAMMETRY_MAX_FEATURES || 6000));
+const photogrammetryPreviewFrameCount = Math.max(
+  3,
+  Math.min(12, Number(process.env.PHOTOGRAMMETRY_PREVIEW_FRAME_COUNT || 7))
+);
+const photogrammetryReliefGrid = Math.max(16, Math.min(96, Number(process.env.PHOTOGRAMMETRY_RELIEF_GRID || 52)));
+const photogrammetryReliefDepth = Math.max(
+  0.05,
+  Math.min(1.2, Number(process.env.PHOTOGRAMMETRY_RELIEF_DEPTH || 0.34))
+);
 const photogrammetryDecimateRatio = Math.min(
   1,
   Math.max(0.05, Number(process.env.PHOTOGRAMMETRY_DECIMATE_RATIO || 0.35))
@@ -79,6 +101,25 @@ function createHttpError(status, message) {
   const error = new Error(message);
   error.status = status;
   return error;
+}
+
+function summarizeCommandFailure(output) {
+  const trimmed = String(output || '').trim();
+  if (!trimmed) return '';
+
+  if (trimmed.includes('The space bounding box is too small')) {
+    return 'Meshroom recognized too little usable 3D space. Try a larger textured object, move more slowly, keep it uncropped, and capture more angles.';
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const importantLine = [...lines]
+    .reverse()
+    .find((line) => /\b(fatal|error|runtimeerror|failed)\b/i.test(line));
+
+  return importantLine || trimmed.slice(-700);
 }
 
 function normalizeOptionalUrl(value) {
@@ -508,15 +549,26 @@ function validatePhotogrammetryPayload(payload) {
     throw createHttpError(400, `At most ${maxPhotogrammetryFrames} frames are supported.`);
   }
 
-  for (const frame of frames) {
+  const missingDataFrameIndexes = [];
+  for (const [index, frame] of frames.entries()) {
     if (!frame || typeof frame.dataBase64 !== 'string' || !frame.dataBase64.trim()) {
-      throw createHttpError(400, 'Each frame must include dataBase64.');
+      missingDataFrameIndexes.push(index + 1);
+      continue;
     }
 
     const mimeType = String(frame.mimeType || '').toLowerCase();
     if (mimeType && !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
       throw createHttpError(400, 'Frames must be JPEG, PNG, or WebP images.');
     }
+  }
+
+  if (missingDataFrameIndexes.length) {
+    const previewIndexes = missingDataFrameIndexes.slice(0, 8).join(', ');
+    const suffix = missingDataFrameIndexes.length > 8 ? ', ...' : '';
+    throw createHttpError(
+      400,
+      `Invalid scan frames: ${missingDataFrameIndexes.length} frame(s) missing image data (${previewIndexes}${suffix}). Record again with the page visible and keep the phone awake.`
+    );
   }
 }
 
@@ -781,6 +833,13 @@ function runCommand(command, args, { cwd, timeoutMs, label }) {
     const useShell = process.platform === 'win32' && /\.(bat|cmd)$/i.test(command);
     const child = spawn(command, args, {
       cwd,
+      env: {
+        ...process.env,
+        OMP_NUM_THREADS: String(photogrammetryMaxThreads),
+        OPENBLAS_NUM_THREADS: String(photogrammetryMaxThreads),
+        MKL_NUM_THREADS: String(photogrammetryMaxThreads),
+        NUMEXPR_NUM_THREADS: String(photogrammetryMaxThreads)
+      },
       windowsHide: true,
       shell: useShell
     });
@@ -818,8 +877,10 @@ function runCommand(command, args, { cwd, timeoutMs, label }) {
       }
 
       if (code !== 0) {
-        const detail = output.trim() ? ` Last output: ${output.trim()}` : '';
-        reject(createHttpError(502, `${label} failed with exit code ${code}.${detail}`));
+        const summary = summarizeCommandFailure(output);
+        const detail = summary ? ` ${summary}` : '';
+        const status = label === 'Meshroom photogrammetry' ? 422 : 502;
+        reject(createHttpError(status, `${label} failed with exit code ${code}.${detail}`));
         return;
       }
 
@@ -857,6 +918,38 @@ async function findFilesByExtension(startDir, extensions) {
   return matches;
 }
 
+async function findRecentFilesByExtension(startDirs, extensions, minModifiedAtMs) {
+  const seen = new Set();
+  const matches = [];
+
+  for (const startDir of startDirs) {
+    if (!startDir || !existsSync(startDir)) {
+      continue;
+    }
+
+    const files = await findFilesByExtension(startDir, extensions);
+    for (const filePath of files) {
+      const normalizedPath = path.resolve(filePath);
+      if (seen.has(normalizedPath)) {
+        continue;
+      }
+
+      seen.add(normalizedPath);
+
+      try {
+        const stats = await fs.stat(normalizedPath);
+        if (stats.mtimeMs >= minModifiedAtMs) {
+          matches.push(normalizedPath);
+        }
+      } catch {
+        // Ignore files that disappear while Meshroom is still cleaning up.
+      }
+    }
+  }
+
+  return matches;
+}
+
 function choosePhotogrammetryMeshFile(files) {
   const scoredFiles = files.map((filePath) => {
     const lowerPath = filePath.toLowerCase().replace(/\\/g, '/');
@@ -872,6 +965,26 @@ function choosePhotogrammetryMeshFile(files) {
 
   scoredFiles.sort((a, b) => b.score - a.score || a.filePath.localeCompare(b.filePath));
   return scoredFiles[0]?.filePath || '';
+}
+
+function selectEvenlySpacedFiles(files, maxCount) {
+  if (files.length <= maxCount) {
+    return files;
+  }
+
+  const selected = [];
+  const selectedIndexes = new Set();
+  const lastIndex = files.length - 1;
+
+  for (let index = 0; index < maxCount; index += 1) {
+    const sourceIndex = Math.round((index * lastIndex) / (maxCount - 1));
+    if (!selectedIndexes.has(sourceIndex)) {
+      selectedIndexes.add(sourceIndex);
+      selected.push(files[sourceIndex]);
+    }
+  }
+
+  return selected;
 }
 
 function pathIsInside(parentDir, childPath) {
@@ -940,6 +1053,185 @@ async function convertObjToGlb(objFile, outputFile) {
   );
 }
 
+async function convertFramesToPreviewGlb(imageFiles, outputFile) {
+  await runCommand(
+    blenderPath,
+    [
+      '--background',
+      '--python',
+      blenderFramesToPreviewScript,
+      '--',
+      outputFile,
+      ...imageFiles
+    ],
+    {
+      cwd: path.dirname(outputFile),
+      timeoutMs: Math.min(10 * 60 * 1000, photogrammetryRequestTimeoutMs),
+      label: 'Blender scan preview generation'
+    }
+  );
+}
+
+async function convertFramesToReliefGlb(imageFiles, outputFile) {
+  await runCommand(
+    blenderPath,
+    [
+      '--background',
+      '--python',
+      blenderFramesToReliefScript,
+      '--',
+      outputFile,
+      String(photogrammetryReliefGrid),
+      String(photogrammetryReliefDepth),
+      ...imageFiles
+    ],
+    {
+      cwd: path.dirname(outputFile),
+      timeoutMs: Math.min(10 * 60 * 1000, photogrammetryRequestTimeoutMs),
+      label: 'Blender photo relief generation'
+    }
+  );
+}
+
+async function createPhotogrammetryPhotoRelief({ imagesDir, jobDir, proposedName, uploadedBy, originalError }) {
+  if (!blenderPath) {
+    if (originalError) {
+      throw originalError;
+    }
+
+    throw createHttpError(
+      422,
+      'Blender is not configured for photo relief generation.'
+    );
+  }
+
+  const capturedImageFiles = (await findFilesByExtension(imagesDir, ['.jpg', '.jpeg', '.png', '.webp'])).sort();
+  const reliefImageFiles = selectEvenlySpacedFiles(capturedImageFiles, photogrammetryPreviewFrameCount);
+  if (!reliefImageFiles.length) {
+    if (originalError) {
+      throw originalError;
+    }
+
+    throw createHttpError(422, 'No captured frames were available for photo relief generation.');
+  }
+
+  const reliefName = `${deriveModelName('photo-relief.glb', proposedName)} Relief`;
+  const reliefFile = path.join(jobDir, 'photo-relief.glb');
+
+  console.warn(
+    `[model-server] Creating photo relief GLB from ${reliefImageFiles.length} captured frame candidates.`
+  );
+
+  try {
+    await convertFramesToReliefGlb(reliefImageFiles, reliefFile);
+    const generatedBuffer = await fs.readFile(reliefFile);
+    return storeModelBuffer({
+      fileName: `${toFileSlug(reliefName)}.glb`,
+      data: generatedBuffer,
+      name: reliefName,
+      uploadedBy,
+      source: 'photogrammetry'
+    });
+  } catch (fallbackError) {
+    if (originalError) {
+      const error = createHttpError(
+        originalError.status || 422,
+        `${originalError.message} Photo relief generation also failed: ${fallbackError.message}`
+      );
+      throw error;
+    }
+
+    throw fallbackError;
+  }
+}
+
+async function createPhotogrammetryPreviewFallback({ imagesDir, jobDir, proposedName, uploadedBy, originalError }) {
+  if (!blenderPath) {
+    if (originalError) {
+      throw originalError;
+    }
+
+    throw createHttpError(
+      422,
+      'Meshroom did not produce a mesh and Blender is not configured for scan preview fallback.'
+    );
+  }
+
+  const capturedImageFiles = (await findFilesByExtension(imagesDir, ['.jpg', '.jpeg', '.png', '.webp'])).sort();
+  const previewImageFiles = selectEvenlySpacedFiles(capturedImageFiles, photogrammetryPreviewFrameCount);
+  if (previewImageFiles.length < 3) {
+    if (originalError) {
+      throw originalError;
+    }
+
+    throw createHttpError(422, 'Not enough captured frames were available for a scan preview fallback.');
+  }
+
+  const previewName = `${deriveModelName('scan-preview.glb', proposedName)} Preview`;
+  const previewFile = path.join(jobDir, 'scan-preview.glb');
+
+  console.warn(
+    `[model-server] Meshroom did not produce a mesh for this scan; creating a ${previewImageFiles.length}-frame preview GLB instead.`
+  );
+
+  try {
+    await convertFramesToPreviewGlb(previewImageFiles, previewFile);
+    const generatedBuffer = await fs.readFile(previewFile);
+    return storeModelBuffer({
+      fileName: `${toFileSlug(previewName)}.glb`,
+      data: generatedBuffer,
+      name: previewName,
+      uploadedBy,
+      source: 'photogrammetry'
+    });
+  } catch (fallbackError) {
+    if (originalError) {
+      const error = createHttpError(
+        originalError.status || 422,
+        `${originalError.message} Scan preview fallback also failed: ${fallbackError.message}`
+      );
+      throw error;
+    }
+
+    throw fallbackError;
+  }
+}
+
+async function createPhotogrammetryPhotoFallback({ imagesDir, jobDir, proposedName, uploadedBy, originalError }) {
+  if (photogrammetryFallbackMode === 'preview' || photogrammetryFallbackMode === 'photostack') {
+    return createPhotogrammetryPreviewFallback({
+      imagesDir,
+      jobDir,
+      proposedName,
+      uploadedBy,
+      originalError
+    });
+  }
+
+  try {
+    return await createPhotogrammetryPhotoRelief({
+      imagesDir,
+      jobDir,
+      proposedName,
+      uploadedBy,
+      originalError
+    });
+  } catch (error) {
+    if (photogrammetryFallbackMode === 'reliefonly' || photogrammetryFallbackMode === 'photoreliefonly') {
+      throw error;
+    }
+
+    console.warn(`[model-server] Photo relief fallback failed; trying photo-stack preview. ${error.message}`);
+    return createPhotogrammetryPreviewFallback({
+      imagesDir,
+      jobDir,
+      proposedName,
+      uploadedBy,
+      originalError: error
+    });
+  }
+}
+
 async function createModelFromExternalPhotogrammetry(payload, proposedName, uploadedBy) {
   const servicePayload = await callPhotogrammetryService({
     ...payload,
@@ -961,34 +1253,119 @@ async function createModelFromLocalPhotogrammetry(payload, proposedName, uploade
   const imagesDir = path.join(jobDir, 'images');
   const outputDir = path.join(jobDir, 'output');
   const cacheDir = path.join(jobDir, 'cache');
+  const jobStartedAtMs = Date.now() - 5000;
 
   try {
     await fs.mkdir(outputDir, { recursive: true });
     await fs.mkdir(cacheDir, { recursive: true });
     await writePhotogrammetryFrames(payload.frames, imagesDir);
+    console.log(
+      `[model-server] Photogrammetry job ${jobName}: saved ${payload.frames.length} frames; local mode ${photogrammetryLocalMode}.`
+    );
+
+    if (photogrammetryLocalMode === 'photorelief' || photogrammetryLocalMode === 'relief') {
+      return createPhotogrammetryPhotoRelief({
+        imagesDir,
+        jobDir,
+        proposedName,
+        uploadedBy
+      });
+    }
+
+    if (photogrammetryLocalMode === 'preview' || photogrammetryLocalMode === 'photostack') {
+      return createPhotogrammetryPreviewFallback({
+        imagesDir,
+        jobDir,
+        proposedName,
+        uploadedBy
+      });
+    }
 
     const meshroomArgs = [
       '--input',
       imagesDir,
+      '--pipeline',
+      photogrammetryPipeline,
       '--output',
       outputDir,
       '--cache',
       cacheDir,
-      '--scale',
-      photogrammetryDownscale
+      '--save',
+      path.join(jobDir, 'meshroom-project.mg'),
+      '--compute',
+      'yes',
+      '--forceCompute',
+      '--verbose',
+      'info'
     ];
 
-    await runCommand(meshroomBatchPath, meshroomArgs, {
-      cwd: jobDir,
-      timeoutMs: photogrammetryRequestTimeoutMs,
-      label: 'Meshroom photogrammetry'
-    });
+    const meshroomParamOverrides = [`FeatureExtraction:maxThreads=${photogrammetryMaxThreads}`];
+    if (photogrammetryDescriberTypes) {
+      meshroomParamOverrides.push(`FeatureExtraction:describerTypes=${photogrammetryDescriberTypes}`);
+    }
 
-    const meshFiles = await findFilesByExtension(outputDir, ['.glb', '.obj']);
+    if (photogrammetryDescriberPreset) {
+      meshroomParamOverrides.push(`FeatureExtraction:describerPreset=${photogrammetryDescriberPreset}`);
+    }
+
+    if (photogrammetryDescriberQuality) {
+      meshroomParamOverrides.push(`FeatureExtraction:describerQuality=${photogrammetryDescriberQuality}`);
+    }
+
+    if (photogrammetryMaxFeatures > 0) {
+      meshroomParamOverrides.push(`FeatureExtraction:maxNbFeatures=${photogrammetryMaxFeatures}`);
+    }
+
+    if (photogrammetryDownscale) {
+      meshroomParamOverrides.push(`Texturing:downscale=${photogrammetryDownscale}`);
+    }
+
+    if (meshroomParamOverrides.length) {
+      meshroomArgs.push('--paramOverrides', ...meshroomParamOverrides);
+    }
+
+    let meshroomError = null;
+    try {
+      await runCommand(meshroomBatchPath, meshroomArgs, {
+        cwd: jobDir,
+        timeoutMs: photogrammetryRequestTimeoutMs,
+        label: 'Meshroom photogrammetry'
+      });
+    } catch (error) {
+      meshroomError = error;
+      console.warn(`[model-server] Photogrammetry job ${jobName}: ${error.message}`);
+    }
+
+    if (meshroomError) {
+      return createPhotogrammetryPhotoFallback({
+        imagesDir,
+        jobDir,
+        proposedName,
+        uploadedBy,
+        originalError: meshroomError
+      });
+    }
+
+    const meshFiles = await findRecentFilesByExtension(
+      [outputDir, cacheDir, path.join(os.tmpdir(), 'MeshroomCache')],
+      ['.glb', '.obj'],
+      jobStartedAtMs
+    );
     const meshFile = choosePhotogrammetryMeshFile(meshFiles);
     if (!meshFile) {
-      throw createHttpError(502, 'Meshroom finished, but no supported mesh output was found.');
+      return createPhotogrammetryPhotoFallback({
+        imagesDir,
+        jobDir,
+        proposedName,
+        uploadedBy,
+        originalError: createHttpError(
+          422,
+          'Meshroom finished, but no supported mesh output was found. Try a slower scan with more texture and overlap.'
+        )
+      });
     }
+
+    console.log(`[model-server] Photogrammetry job ${jobName}: found mesh ${meshFile}.`);
 
     if (path.extname(meshFile).toLowerCase() === '.glb') {
       const generatedBuffer = await fs.readFile(meshFile);
@@ -1015,7 +1392,7 @@ async function createModelFromLocalPhotogrammetry(payload, proposedName, uploade
     }
 
     return storeModelAssetFolder({
-      sourceDir: outputDir,
+      sourceDir: pathIsInside(outputDir, meshFile) ? outputDir : path.dirname(meshFile),
       modelFile: meshFile,
       name: proposedName,
       uploadedBy,
@@ -1034,10 +1411,16 @@ async function handleCreatePhotogrammetry(req, res) {
     throw createHttpError(415, 'Use application/json for photogrammetry requests.');
   }
 
-  if (!photogrammetryApiUrl && !meshroomBatchPath) {
+  const usesBlenderOnlyLocalMode =
+    photogrammetryLocalMode === 'photorelief' ||
+    photogrammetryLocalMode === 'relief' ||
+    photogrammetryLocalMode === 'preview' ||
+    photogrammetryLocalMode === 'photostack';
+
+  if (!photogrammetryApiUrl && !meshroomBatchPath && !(usesBlenderOnlyLocalMode && blenderPath)) {
     throw createHttpError(
       503,
-      'Photogrammetry is not configured. Set MESHROOM_BATCH_PATH for local mode or PHOTOGRAMMETRY_API_URL for a worker.'
+      'Photogrammetry is not configured. Set MESHROOM_BATCH_PATH, BLENDER_PATH with PHOTOGRAMMETRY_LOCAL_MODE=photoRelief, or PHOTOGRAMMETRY_API_URL for a worker.'
     );
   }
 

@@ -61,22 +61,35 @@ VITE_SUPABASE_MODELS_TABLE=car_models
 VITE_PHOTOGRAMMETRY_API_URL=https://your-photogrammetry-worker.example/reconstruct
 
 # Optional, only when using the Node server as a private worker/proxy.
-# Use either PHOTOGRAMMETRY_API_URL or MESHROOM_BATCH_PATH.
+# Use PHOTOGRAMMETRY_API_URL, MESHROOM_BATCH_PATH, or BLENDER_PATH with
+# PHOTOGRAMMETRY_LOCAL_MODE=photoRelief.
 PHOTOGRAMMETRY_API_URL=https://your-photogrammetry-worker.example/reconstruct
 PHOTOGRAMMETRY_API_KEY=your-private-worker-token
 PHOTOGRAMMETRY_TIMEOUT_MS=2700000
 PHOTOGRAMMETRY_MIN_FRAMES=12
-PHOTOGRAMMETRY_MAX_FRAMES=32
-PHOTOGRAMMETRY_MAX_PAYLOAD_MB=24
+PHOTOGRAMMETRY_MAX_FRAMES=36
+PHOTOGRAMMETRY_MAX_PAYLOAD_MB=64
 
-# Local photogrammetry mode. Point this to Meshroom's meshroom_batch executable.
+# Local photogrammetry/photo-model mode. Point this to Meshroom's meshroom_batch executable.
 MESHROOM_BATCH_PATH=C:\Meshroom-2023.3.0\meshroom_batch.exe
+PHOTOGRAMMETRY_LOCAL_MODE=meshroom
+PHOTOGRAMMETRY_FALLBACK_MODE=photoRelief
+PHOTOGRAMMETRY_PIPELINE=photogrammetryDraft
+PHOTOGRAMMETRY_MAX_THREADS=1
+PHOTOGRAMMETRY_DESCRIBER_TYPES=sift
+PHOTOGRAMMETRY_DESCRIBER_PRESET=low
+PHOTOGRAMMETRY_DESCRIBER_QUALITY=low
+PHOTOGRAMMETRY_MAX_FEATURES=6000
 PHOTOGRAMMETRY_DOWNSCALE=4
+PHOTOGRAMMETRY_PREVIEW_FRAME_COUNT=7
+PHOTOGRAMMETRY_RELIEF_GRID=52
+PHOTOGRAMMETRY_RELIEF_DEPTH=0.34
 PHOTOGRAMMETRY_WORK_DIR=server\data\photogrammetry-jobs
 PHOTOGRAMMETRY_KEEP_JOBS=false
 CORS_ALLOWED_ORIGINS=https://your-github-username.github.io,http://localhost:5173
 
-# Optional: convert Meshroom OBJ output into a lower-poly GLB.
+# Optional: convert Meshroom OBJ output into a lower-poly GLB and create
+# a textured scan-preview/photo-relief GLB when Meshroom cannot produce a real mesh.
 BLENDER_PATH=C:\Program Files\Blender Foundation\Blender 4.5\blender.exe
 PHOTOGRAMMETRY_DECIMATE_RATIO=0.35
 ```
@@ -158,7 +171,7 @@ Language is controlled by URL query param `?lang=en|lt` and toggle button.
 
 ## Photogrammetry Capture
 
-The `Scan with camera` button opens a guided mobile-friendly camera flow. It records a short scan and extracts up to 32 JPEG keyframes from the live video. The app sends those overlapping views to photogrammetry, then loads the generated model into the same model selector.
+The `Scan with camera` button opens a guided mobile-friendly camera flow. It records a short scan and extracts up to 36 JPEG keyframes from the live video. The app sends those overlapping views to photogrammetry, then loads the generated model into the same model selector.
 
 Camera access requires HTTPS in production. `localhost` works for local development.
 
@@ -168,7 +181,18 @@ Install Meshroom on the PC that will run the Node server, then set:
 
 ```env
 MESHROOM_BATCH_PATH=C:\Meshroom-2023.3.0\meshroom_batch.exe
+PHOTOGRAMMETRY_LOCAL_MODE=meshroom
+PHOTOGRAMMETRY_FALLBACK_MODE=photoRelief
+PHOTOGRAMMETRY_PIPELINE=photogrammetryDraft
+PHOTOGRAMMETRY_MAX_THREADS=1
+PHOTOGRAMMETRY_DESCRIBER_TYPES=sift
+PHOTOGRAMMETRY_DESCRIBER_PRESET=low
+PHOTOGRAMMETRY_DESCRIBER_QUALITY=low
+PHOTOGRAMMETRY_MAX_FEATURES=6000
 PHOTOGRAMMETRY_DOWNSCALE=4
+PHOTOGRAMMETRY_PREVIEW_FRAME_COUNT=7
+PHOTOGRAMMETRY_RELIEF_GRID=52
+PHOTOGRAMMETRY_RELIEF_DEPTH=0.34
 ```
 
 Leave `VITE_PHOTOGRAMMETRY_API_URL` and `PHOTOGRAMMETRY_API_URL` empty for this mode so the app uses the local `/api/photogrammetry` route.
@@ -176,9 +200,28 @@ Leave `VITE_PHOTOGRAMMETRY_API_URL` and `PHOTOGRAMMETRY_API_URL` empty for this 
 Start the app with `npm run dev` or `npm run start`. When the phone submits a scan, the Node server will:
 
 1. Save the captured frames to `server/data/photogrammetry-jobs`.
-2. Run `meshroom_batch --input <frames> --output <output> --cache <cache> --scale 4`.
-3. Store Meshroom's generated OBJ/MTL/textures under `public/models/uploads`.
-4. Add the generated model to the local model library.
+2. Run `meshroom_batch --input <frames> --pipeline photogrammetryDraft --output <output> --cache <cache>`.
+3. Store Meshroom's generated OBJ/MTL/textures or converted GLB under `public/models/uploads`.
+4. If Meshroom crashes or finishes without a mesh, use Blender to create a lightweight photo-relief GLB from selected scan frames.
+5. Add the generated model to the local model library.
+
+`PHOTOGRAMMETRY_MAX_THREADS` limits AliceVision CPU usage during local runs. The describer settings default to plain SIFT, low quality, and a feature cap because older CPU-only machines can crash with Meshroom's heavier defaults. `PHOTOGRAMMETRY_DOWNSCALE` is passed to Meshroom's `Texturing:downscale` parameter override to keep the first generated model lighter.
+
+When Blender is configured, a failed Meshroom run still returns a model named with `Relief`. That relief is a low-poly 2.5D mesh made from real captured frames, not a solved photogrammetry mesh, but it confirms that phone capture, upload, server processing, and model loading are all working. Set `PHOTOGRAMMETRY_FALLBACK_MODE=photoStack` to use the older stacked-photo preview instead.
+
+### Photo Relief Mode
+
+If Meshroom is too slow or unreliable on your machine, use the photo-only relief mode:
+
+```env
+BLENDER_PATH=C:\Program Files\Blender Foundation\Blender 4.5\blender.exe
+PHOTOGRAMMETRY_LOCAL_MODE=photoRelief
+PHOTOGRAMMETRY_PREVIEW_FRAME_COUNT=7
+PHOTOGRAMMETRY_RELIEF_GRID=52
+PHOTOGRAMMETRY_RELIEF_DEPTH=0.34
+```
+
+This skips Meshroom completely. Blender chooses a representative captured frame, estimates a rough foreground from the photo, cuts a simple silhouette, gives it thickness, applies the original image as a texture, and exports a GLB. It is a quick low-poly approximation, not true reconstructed geometry.
 
 For the most reliable phone test with a PC-hosted Meshroom worker:
 
@@ -186,8 +229,13 @@ For the most reliable phone test with a PC-hosted Meshroom worker:
 2. Run `npm run start`.
 3. Expose `http://localhost:8787` through an HTTPS tunnel such as Cloudflare Tunnel or ngrok.
 4. Open `https://your-tunnel.example/car-showroom/` on the phone.
+5. Tap `Scan with camera`, allow camera access, and select the rear camera if the browser asks.
+6. Move slowly around the object in one direction with 60-80% overlap between views.
+7. Keep the object large in frame but never cropped, then submit the scan.
 
 This keeps the website, API, and generated OBJ assets on the same HTTPS origin, which is important for phone camera access and browser model loading.
+
+Avoid using the phone as a PC webcam for capture tests when possible. Webcam bridge apps often expose only 480p to the desktop browser, while opening the HTTPS site directly on the phone lets the browser request the real rear camera.
 
 For a lower-poly GLB instead of Meshroom's OBJ output, install Blender and set:
 

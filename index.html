@@ -84,13 +84,19 @@
         <div id="scan-controls">
           <h2 id="scan-panel-title">Photogrammetry Scan</h2>
           <p id="scan-status" aria-live="polite"></p>
-          <div id="scan-stats" aria-live="polite">
-            <span id="scan-frame-count">0 frames</span>
-            <span id="scan-duration">0s</span>
-          </div>
-          <button id="scan-start-camera-button" type="button">
-            Start camera
-          </button>
+            <div id="scan-stats" aria-live="polite">
+              <span id="scan-frame-count">0 frames</span>
+              <span id="scan-duration">0s</span>
+            </div>
+            <div id="scan-debug" aria-live="polite">
+              <span id="scan-debug-stage">Stage: idle</span>
+              <span id="scan-debug-action">Action: start camera</span>
+              <span id="scan-debug-detail">Frames: 0/12</span>
+              <span id="scan-debug-error" hidden></span>
+            </div>
+            <button id="scan-start-camera-button" type="button">
+              Start camera
+            </button>
           <button id="scan-record-button" type="button">
             Record scan
           </button>
