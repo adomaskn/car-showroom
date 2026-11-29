@@ -6,6 +6,26 @@ Guidance for coding agents working in this repository.
 
 Maintain and improve the 3D car showroom with stable behavior, clean visuals, and fast iteration.
 
+## Cross-repository work
+
+Read [the integration contract and runbook](docs/3d-integration.md) before changing a generation workflow. The five repositories use separate working trees and matching `integration/showroom-3d` branches for this rollout.
+
+- Showroom owns the browser, backend readiness, account identity, input staging, job-to-model mapping, and library persistence. `src/model-pipelines.js` and `server/model-pipelines.js` are the browser and gateway entry points.
+- `3d-scanner` owns video reconstruction and job artifacts. `3d-from-blueprint` owns drawing/photo reconstruction and vehicle wheel handoffs. `3d-texture-mesh` owns the mesh pattern CLI. `3d-wheel-model` owns its iframe and design export.
+- Update the producer, showroom adapter, and this contract together when changing an input, status, artifact name, size limit, coordinate frame, or schema version. Give the consumer change a compatible transition when existing saved jobs or models are affected.
+- Keep worker URLs and filesystem paths in the gateway. Browser generation and the embedded Wheel Studio depend on the gateway readiness response. All cloud job/artifact access is verified against the signed-in Supabase user.
+- Verify a completed job reaches the model selector and persists after a reload. Test both worker-down and gateway-down states. Record which checks used real tools and which used fixtures or mocks.
+
+## Cross-repository work
+
+Read [the integration contract and runbook](docs/3d-integration.md) before changing a generation workflow. The five repositories use separate working trees and matching `integration/showroom-3d` branches for this rollout.
+
+- Showroom owns the browser, backend readiness, account identity, input staging, job-to-model mapping, and library persistence. `src/model-pipelines.js` and `server/model-pipelines.js` are the browser and gateway entry points.
+- `3d-scanner` owns video reconstruction and job artifacts. `3d-from-blueprint` owns drawing/photo reconstruction and vehicle wheel handoffs. `3d-texture-mesh` owns the mesh pattern CLI. `3d-wheel-model` owns its iframe and design export.
+- Update the producer, showroom adapter, and this contract together when changing an input, status, artifact name, size limit, coordinate frame, or schema version. Give the consumer change a compatible transition when existing saved jobs or models are affected.
+- Keep worker URLs and filesystem paths in the gateway. Browser generation and the embedded Wheel Studio depend on the gateway readiness response. All cloud job/artifact access is verified against the signed-in Supabase user.
+- Verify a completed job reaches the model selector and persists after a reload. Test both worker-down and gateway-down states. Record which checks used real tools and which used fixtures or mocks.
+
 ## Current Stack
 
 - Vite + Three.js

@@ -3,7 +3,11 @@ dist/
 .DS_Store
 .vscode/
 .env.local
+.env
 .env.*.local
 server/data/models.json
+server/data/photogrammetry-jobs/
+server/data/model-pipelines/
+server/data/models-*.tmp
 public/models/uploads/*
 !public/models/uploads/.gitkeep
