@@ -197,7 +197,7 @@ function applyCors(req, res, pathname) {
     res.setHeader('Vary', 'Origin');
   }
 
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept');
   res.setHeader('Access-Control-Max-Age', '86400');
   return true;
@@ -1569,11 +1569,25 @@ async function handleBuiltApp(res, pathname) {
   }
 }
 
+async function getLocalModel(id) {
+  return (await readDatabase()).uploads.find((model) => model.id === id);
+}
+
+async function getLocalModelHash(id) {
+  const model = await getLocalModel(id);
+  const file = model && toUploadFilePath(model.path);
+  if (!file || !await pathIsFile(file)) return null;
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 const modelPipelines = createModelPipelines({
   projectRoot, dataDir, sendJson, storeModel: storeModelBuffer,
   cameraAvailable: process.env.MODEL_PIPELINE_LOCAL === 'true' && Boolean(photogrammetryApiUrl || meshroomBatchPath ||
     (blenderPath && ['photorelief', 'relief', 'preview', 'photostack'].includes(photogrammetryLocalMode))),
-  hasModel: async (id) => (await readDatabase()).uploads.find((model) => model.id === id)
+  hasModel: getLocalModel,
+  getModelHash: getLocalModelHash
 });
 
 const server = http.createServer(async (req, res) => {

@@ -28,6 +28,8 @@ Read [the integration contract and runbook](docs/3d-integration.md) before chang
 
 ## Current Stack
 
+The showroom receives `vehicle-applied` from Wheel Studio. Check the exact source GLB hash before persisting `fitted.glb`, and display the fitted variant using the original vehicle's transform. Verify the original/fitted toggle and project restore across reloads.
+
 - Vite + Three.js
 - Vanilla JS modules
 - Single-page app rendered into `index.html`

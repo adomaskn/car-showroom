@@ -128,6 +128,7 @@ const i18n = {
     uploadInProgress: 'Uploading model...',
     uploadSuccess: (name) => `Model added: ${name}.`,
     uploadFail: (reason) => `Upload failed: ${reason}`,
+    wheelDisplayFail: (reason) => `Could not show fitted wheels: ${reason}`,
     renameInProgress: 'Renaming model...',
     renameSuccess: (name) => `Model renamed to ${name}.`,
     renameFail: (reason) => `Rename failed: ${reason}`,
@@ -244,6 +245,7 @@ const i18n = {
     uploadInProgress: 'Ikeliamas modelis...',
     uploadSuccess: (name) => `Modelis pridetas: ${name}.`,
     uploadFail: (reason) => `Ikelimas nepavyko: ${reason}`,
+    wheelDisplayFail: (reason) => `Nepavyko parodyti pritaikytų ratų: ${reason}`,
     renameInProgress: 'Modelis pervadinamas...',
     renameSuccess: (name) => `Modelis pervadintas i ${name}.`,
     renameFail: (reason) => `Pervadinti nepavyko: ${reason}`,
@@ -353,6 +355,10 @@ let availableModels = [defaultModel];
 let selectedModelId = params.get('model') || defaultModelId;
 let activeModelRoot = null;
 let activeModelId = null;
+let fittedVehicleRoot = null;
+let fittedOperation = 0;
+const fittedControl = document.getElementById('fitted-wheels-control');
+const fittedToggle = document.getElementById('fitted-wheels-toggle');
 let uploadApiAvailable = true;
 let supabaseSession = null;
 let providerMode = supabaseConfigured ? 'supabase' : 'local';
@@ -402,6 +408,7 @@ function getFeedbackText(lang, key, meta) {
   if (key === 'uploadInProgress') return t.uploadInProgress;
   if (key === 'uploadSuccess') return t.uploadSuccess(meta);
   if (key === 'uploadFail') return t.uploadFail(meta);
+  if (key === 'wheelDisplayFail') return t.wheelDisplayFail(meta);
   if (key === 'renameInProgress') return t.renameInProgress;
   if (key === 'renameSuccess') return t.renameSuccess(meta);
   if (key === 'renameFail') return t.renameFail(meta);
@@ -908,11 +915,10 @@ function applyLanguage() {
   }
 }
 
-function removeActiveModel() {
-  if (!activeModelRoot) return;
-
-  turntableGroup.remove(activeModelRoot);
-  activeModelRoot.traverse((node) => {
+function disposeVehicle(root) {
+  if (!root) return;
+  turntableGroup.remove(root);
+  root.traverse((node) => {
     if (!node.isMesh) return;
 
     if (node.geometry) {
@@ -930,10 +936,89 @@ function removeActiveModel() {
       node.material.dispose();
     }
   });
+}
 
+function removeActiveModel() {
+  fittedOperation += 1;
+  disposeVehicle(fittedVehicleRoot);
+  fittedVehicleRoot = null;
+  fittedControl.hidden = true;
+  fittedToggle.checked = false;
+  disposeVehicle(activeModelRoot);
   activeModelRoot = null;
   activeModelId = null;
 }
+
+function fittedPreference(id, value) {
+  const key = `showroom-fitted-wheels:${id}`;
+  try {
+    if (value !== undefined) localStorage.setItem(key, value ? 'fitted' : 'original');
+    return localStorage.getItem(key) !== 'original';
+  } catch {
+    return value ?? true;
+  }
+}
+
+async function renderFittedVehicle() {
+  const operation = ++fittedOperation;
+  const original = activeModelRoot;
+  const model = getModelById(activeModelId);
+  if (!original || !model) return;
+  if (!fittedToggle.checked || fittedVehicleRoot) {
+    original.visible = !fittedToggle.checked;
+    if (fittedVehicleRoot) fittedVehicleRoot.visible = fittedToggle.checked;
+    return;
+  }
+  try {
+    const file = await modelPipelines.getFittedVehicle(model);
+    if (!file) throw new Error('The fitted vehicle is unavailable.');
+    if (operation !== fittedOperation) return;
+    const { scene } = await loader.parseAsync(await file.arrayBuffer(), '');
+    if (operation !== fittedOperation) {
+      disposeVehicle(scene);
+      return;
+    }
+    scene.position.copy(original.position);
+    scene.quaternion.copy(original.quaternion);
+    scene.scale.copy(original.scale);
+    scene.traverse(node => {
+      if (node.isMesh) node.receiveShadow = node.castShadow = true;
+    });
+    fittedVehicleRoot = scene;
+    original.visible = false;
+    turntableGroup.add(scene);
+  } catch (failure) {
+    if (operation !== fittedOperation) return;
+    fittedToggle.checked = false;
+    original.visible = true;
+    setFeedback('wheelDisplayFail', failure.message);
+  }
+}
+
+async function syncFittedVehicle(model, applied = false) {
+  if (activeModelId !== model.id) return;
+  const operation = ++fittedOperation;
+  disposeVehicle(fittedVehicleRoot);
+  fittedVehicleRoot = null;
+  activeModelRoot.visible = true;
+  fittedToggle.checked = false;
+  fittedControl.hidden = true;
+  try {
+    const exists = applied || await modelPipelines.hasFittedVehicle(model);
+    if (!exists || operation !== fittedOperation || activeModelId !== model.id) return;
+    fittedControl.hidden = false;
+    fittedToggle.checked = applied ? fittedPreference(model.id, true) : fittedPreference(model.id);
+    await renderFittedVehicle();
+  } catch (failure) {
+    if (operation === fittedOperation) setFeedback('wheelDisplayFail', failure.message);
+  }
+}
+
+fittedToggle.addEventListener('change', () => {
+  if (!activeModelId) return;
+  fittedPreference(activeModelId, fittedToggle.checked);
+  void renderFittedVehicle();
+});
 
 function normalizeModel(model) {
   const box = new THREE.Box3().setFromObject(model);
@@ -1244,6 +1329,7 @@ async function loadModel(modelEntry) {
     activeModelRoot = model;
     activeModelId = modelEntry.id;
     setStatus('checkpoint3Success', getModelDisplayName(modelEntry));
+    void syncFittedVehicle(modelEntry);
   } catch (error) {
     console.error(error);
     setStatus('checkpoint3Fail', getModelDisplayName(modelEntry));
@@ -1538,7 +1624,7 @@ async function deleteModelInSupabase(model) {
   if (model.storagePath) {
     const wheelPath = `${supabaseSession.user.id}/wheels/${model.id}`;
     const { error: removeError } = await supabaseClient.storage.from(supabaseBucket).remove([
-      model.storagePath, ...['vehicle.zip', 'project.json', 'design.zip'].map((file) => `${wheelPath}/${file}`)
+      model.storagePath, ...['vehicle.zip', 'project.json', 'design.zip', 'fitted.glb'].map((file) => `${wheelPath}/${file}`)
     ]);
     if (removeError) {
       console.warn('Storage cleanup warning:', removeError.message);
@@ -2632,10 +2718,12 @@ async function initializeModels() {
   await loadModel(selectedModel);
 }
 
-async function wheelArtifact(model, file, request, data) {
+async function wheelArtifact(model, file, request, data, checkOnly = false) {
   if (providerMode === 'local') {
     try {
-      const response = await request(`wheels/${model.id}/${file}`, data ? { method: 'PUT', body: data } : {});
+      const options = checkOnly ? { method: 'HEAD' } : data ? { method: 'PUT', body: data } : {};
+      const response = await request(`wheels/${model.id}/${file}`, options);
+      if (checkOnly) return true;
       return data ? null : response.blob();
     } catch (error) {
       if (!data && error.status === 404) return null;
@@ -2654,7 +2742,9 @@ async function wheelArtifact(model, file, request, data) {
   }
   const { data: objects, error: listError } = await bucket.list(folder, { search: file });
   if (listError) throw listError;
-  if (!objects?.some((object) => object.name === file)) return null;
+  const exists = objects?.some((object) => object.name === file);
+  if (checkOnly) return Boolean(exists);
+  if (!exists) return null;
   const { data: artifact, error } = await bucket.download(path);
   if (error) throw error;
   return artifact;
@@ -2700,6 +2790,7 @@ modelPipelines = initializeModelPipelines({
   },
   publish: publishPipelineJob,
   wheelAsset: wheelArtifact,
+  onFittedApplied: (model) => syncFittedVehicle(model, true),
   onCameraAvailability: (available) => {
     pipelineCameraAvailable = available;
     updateScanControls();

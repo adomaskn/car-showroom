@@ -15,7 +15,8 @@ const patterns = new Set(['checkerboard', 'stripes', 'grid', 'dots', 'hexagons',
 const wheelFiles = {
   'vehicle.zip': ['application/zip', wheelLimit],
   'project.json': ['application/json', 2 * mib],
-  'design.zip': ['application/zip', wheelLimit]
+  'design.zip': ['application/zip', wheelLimit],
+  'fitted.glb': ['model/gltf-binary', modelLimit]
 };
 
 function error(status, message) {
@@ -63,6 +64,7 @@ function assertGlb(data, status) {
     if (!gltf.meshes?.length || ['buffers', 'images'].some((key) => gltf[key]?.some((item) => item.uri))) {
       throw new Error('Missing mesh or external resources');
     }
+    return gltf;
   } catch {
     throw error(status, 'GLB must contain a mesh and embed its buffers and images.');
   }
@@ -98,7 +100,7 @@ function sendBytes(res, data, mimeType) {
   res.end(data);
 }
 
-export function createModelPipelines({ projectRoot, dataDir, cameraAvailable, sendJson, storeModel, hasModel }) {
+export function createModelPipelines({ projectRoot, dataDir, cameraAvailable, sendJson, storeModel, hasModel, getModelHash }) {
   const settingPath = (key) => process.env[key]?.trim() ? path.resolve(projectRoot, process.env[key].trim()) : '';
   const root = settingPath('MODEL_PIPELINE_DATA_DIR') || path.join(dataDir, 'model-pipelines');
   const scannerUrl = process.env.SCANNER_API_URL?.trim();
@@ -388,14 +390,30 @@ export function createModelPipelines({ projectRoot, dataDir, cameraAvailable, se
       } else if (group === 'wheels' && route.length === 3 && uuid.test(id) && user === 'local' &&
                  Object.hasOwn(wheelFiles, action) && await hasModel(id)) {
         const [mimeType, limit] = wheelFiles[action];
+        const assetPath = path.join(wheelFolder(id), action);
         if (req.method === 'GET') {
-          const data = await fs.readFile(path.join(wheelFolder(id), action)).catch((failure) => {
+          const data = await fs.readFile(assetPath).catch((failure) => {
             if (failure.code === 'ENOENT') throw error(404, 'Wheel artifact not found.');
             throw failure;
           });
           sendBytes(res, data, mimeType);
+        } else if (req.method === 'HEAD') {
+          const info = await fs.stat(assetPath).catch((failure) => {
+            if (failure.code === 'ENOENT') throw error(404, 'Wheel artifact not found.');
+            throw failure;
+          });
+          res.writeHead(200, { 'Content-Type': mimeType, 'Content-Length': info.size, 'Cache-Control': 'no-store' });
+          res.end();
         } else if (req.method === 'PUT' && action !== 'vehicle.zip') {
-          await saveWheel(id, action, await readBytes(req, limit, req.headers['content-length']));
+          const data = await readBytes(req, limit, req.headers['content-length']);
+          if (action === 'fitted.glb') {
+            const gltf = assertGlb(data, 422);
+            const marker = gltf.nodes?.find(node => node.extras?.wheel_fit_version === 1)?.extras;
+            if (!marker || marker.source_model_sha256 !== await getModelHash(id)) {
+              throw error(422, 'Fitted wheels belong to a different vehicle.');
+            }
+          }
+          await saveWheel(id, action, data);
           sendJson(res, 200, { saved: true });
         } else {
           throw error(404, 'Route not found.');
