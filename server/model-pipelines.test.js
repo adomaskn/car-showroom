@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
@@ -42,6 +42,7 @@ test('gateway stages video, forwards photo and blueprint requests, and publishes
   const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'showroom-gateway-'));
   t.after(() => fs.rm(runtime, { recursive: true, force: true }));
   const glb = await fs.readFile(new URL('../public/models/cars/car.glb', import.meta.url));
+  const originalHash = createHash('sha256').update(glb).digest('hex');
   const upstreamId = randomUUID();
   const requests = [];
   const wheelPackage = Buffer.from('wheel fixture');
@@ -67,6 +68,7 @@ test('gateway stages video, forwards photo and blueprint requests, and publishes
   const { handle } = createModelPipelines({
     projectRoot: runtime, dataDir: runtime, cameraAvailable: false, sendJson: json,
     hasModel: (id) => models.get(id),
+    getModelHash: () => originalHash,
     storeModel: ({ data, ...model }) => {
       assert.deepEqual(data, glb);
       models.set(model.id, model);
@@ -118,6 +120,23 @@ test('gateway stages video, forwards photo and blueprint requests, and publishes
   assert.deepEqual(Buffer.from(await call(`wheels/${job.id}/vehicle.zip`).then((response) => response.arrayBuffer())), wheelPackage);
   assert.equal((await call(`wheels/${job.id}/project.json`, { method: 'PUT', body: '{"project":true}' })).status, 200);
   assert.deepEqual(await call(`wheels/${job.id}/project.json`).then((response) => response.json()), { project: true });
+  const variant = `wheels/${job.id}/fitted.glb`;
+  assert.equal((await call(variant, { method: 'HEAD' })).status, 404);
+  assert.equal((await call(variant, { method: 'PUT', body: glb })).status, 422);
+  const chunk = JSON.stringify({ meshes: [{}], nodes: [
+    { extras: { wheel_fit_version: 1, source_model_sha256: originalHash } }
+  ] });
+  const body = Buffer.from(chunk.padEnd(Math.ceil(chunk.length / 4) * 4));
+  const header = Buffer.alloc(20);
+  header.write('glTF');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(header.length + body.length, 8);
+  header.writeUInt32LE(body.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16);
+  const fitted = Buffer.concat([header, body]);
+  assert.equal((await call(variant, { method: 'PUT', body: fitted })).status, 200);
+  assert.equal((await call(variant, { method: 'HEAD' })).headers.get('content-length'), String(fitted.length));
+  assert.deepEqual(Buffer.from(await call(variant).then(response => response.arrayBuffer())), fitted);
 });
 
 test('cloud job routes require a verified account and isolate job IDs by owner', async (t) => {

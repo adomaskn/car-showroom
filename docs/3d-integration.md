@@ -49,7 +49,7 @@ Check `GET /api/model-pipelines/capabilities` on the gateway. A scanner with fai
 | Photo scan or camera keyframes | Forward 20–32 overlapping JPEG, PNG or WebP images as multipart `photos` to `POST /v1/photo-jobs`. The worker stages a manifest and performs Meshroom reconstruction and GLB export. | Fetch `model.glb` from `/v1/jobs/{id}/artifacts/model.glb`. |
 | Blueprint ZIP | Submit the existing version 1 archive containing `manifest.json` and its referenced images as multipart `file` to `POST /v1/jobs`. | Fetch the exact job's `model.glb` and `wheel-package.zip`. Declared physical dimensions enable wheel design on that vehicle. |
 | Apply a texture | Run the existing `mesh-pattern apply` CLI with a chosen built-in pattern on an uploaded static GLB or the active GLB. | Publish `textured.glb` as a new model. |
-| Design wheels | Load the selected blueprint model's handoff through Wheel Studio's version 1 bridge. | Save the model-bound `project.json` and `design.zip`. The ZIP contains wheel assemblies and their design data. |
+| Design wheels | Load the selected scaled vehicle's handoff through Wheel Studio's version 1 bridge. | Save the editable `project.json`, wheel-only `design.zip`, or the combined `fitted.glb` from **Apply to showroom**. |
 | Add model | Use the existing direct GLB upload. | Save the original GLB in the active library. |
 
 Browser-facing jobs use `POST /api/model-pipelines/jobs/{kind}`, `GET /api/model-pipelines/jobs/{id}`, and fixed artifact names. The gateway maps backend-specific stages to `queued`, `running`, `completed`, `failed`, or `cancelled`. It validates the finished embedded GLB and enforces the library's 40 MB limit before publication. Videos are capped at 250 MB, blueprint ZIP and total photo bytes at 50 MB each, and wheel ZIPs from producers at 48 MB.
@@ -59,6 +59,14 @@ Cloud publishing uses the job UUID as the row ID and stores the model at `<user>
 Set `MODEL_LIBRARY_DATA_DIR` to an empty directory to test with an isolated local library. The gateway puts its catalog and uploaded GLBs there. Texture CLI output is logged as `texture.log` in its job workspace.
 
 The browser retains one pending job ID per account and backend origin. It can retry publishing after an interruption without adding a duplicate library row. Wheel Studio validates version, GLB fingerprint, scale, and wheel geometry metadata. Its project and export remain bound to that source GLB.
+
+## Fit wheels in the showroom
+
+1. Select a model with a scaled wheel handoff and choose **Design wheels**.
+2. Check the automatic preview from both sides. Under **Wheel placement**, select a wheel and adjust its center, angles, tire size, or trim margins. Choose **Update fit** to see the adjustment.
+3. Choose **Apply to showroom** and close Wheel Studio. Toggle **Show fitted wheels** to compare the fitted and original vehicle.
+
+The parent validates `vehicle-applied` against the exact GLB hash from the iframe and stores `fitted.glb` alongside that vehicle's wheel project. Local uploads also check the marker against the source file on disk. The fitted GLB keeps the source coordinate frame and the showroom uses the original vehicle's display transform for both versions. Fused wheels are clipped from the fitted variant and named stock parts are omitted. The wheel-only ZIP and the original GLB remain individually available.
 
 ## Integration handoff
 

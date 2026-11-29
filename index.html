@@ -7,9 +7,13 @@
   </head>
   <body>
     <canvas id="showroom"></canvas>
-    <a id="home-link" href="https://adomaskn.github.io/">
-      Home
-    </a>
+    <div id="showroom-actions">
+      <a id="home-link" href="https://adomaskn.github.io/">Home</a>
+      <button id="rotation-toggle" type="button" data-spinning="true">
+        <span class="rotation-icon" aria-hidden="true"></span>
+        <span id="rotation-label">Pause rotation</span>
+      </button>
+    </div>
     <button id="lang-toggle" type="button" aria-label="Switch language">
       LT
     </button>
@@ -59,6 +63,7 @@
       </button>
       <button id="pipeline-open" class="pipeline-button" data-pipeline-text="generate" type="button" disabled>Generate 3D model</button>
       <button id="wheel-open" class="pipeline-button" data-pipeline-text="wheels" type="button" disabled>Design wheels</button>
+      <label id="fitted-wheels-control" hidden><input id="fitted-wheels-toggle" type="checkbox" /> <span data-pipeline-text="showFitted">Show fitted wheels</span></label>
       <p id="pipeline-availability" role="status">Checking generation server…</p>
       <form id="rename-form">
         <label id="model-rename-label" for="model-name-input">

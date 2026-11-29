@@ -7,7 +7,7 @@ const kinds = {
 };
 const messages = {
   en: {
-    generate: 'Generate 3D model', wheels: 'Design wheels', close: 'Close', input: 'Input', files: 'Files',
+    generate: 'Generate 3D model', wheels: 'Design wheels', showFitted: 'Show fitted wheels', close: 'Close', input: 'Input', files: 'Files',
     video: 'Video scan', photos: 'Photo scan', blueprint: 'Blueprint ZIP', texture: 'Apply a texture',
     capture: 'Capture', orbit: 'Camera moves around the subject', turntable: 'Subject rotates on a turntable',
     pattern: 'Pattern', name: 'Model name', submit: 'Start generation', resume: 'Resume job',
@@ -25,10 +25,12 @@ const messages = {
     cancelled: 'Generation cancelled.', photoCount: 'Choose 20–32 photos.', fileRequired: 'Choose a file.',
     pendingJob: 'Resume the current job before starting another.',
     wheelLoading: 'Loading wheel handoff…', wheelMissing: 'This model needs a vehicle handoff from a blueprint job.',
-    projectSaved: 'Wheel project saved.', designSaved: 'Wheel design saved.', noDesign: 'No saved design yet.'
+    projectSaved: 'Wheel project saved.', designSaved: 'Wheel design saved.', noDesign: 'No saved design yet.',
+    fitSaving: 'Saving fitted wheels…', fitApplied: 'Fitted wheels applied. Close Wheel Studio to see them in the showroom.',
+    fitMismatch: 'This wheel design belongs to a different vehicle.'
   },
   lt: {
-    generate: 'Generuoti 3D modelį', wheels: 'Kurti ratus', close: 'Uždaryti', input: 'Įvestis', files: 'Failai',
+    generate: 'Generuoti 3D modelį', wheels: 'Kurti ratus', showFitted: 'Rodyti pritaikytus ratus', close: 'Uždaryti', input: 'Įvestis', files: 'Failai',
     video: 'Vaizdo įrašo skenavimas', photos: 'Skenavimas iš nuotraukų', blueprint: 'Brėžinių ZIP',
     texture: 'Taikyti tekstūrą', capture: 'Filmavimas', orbit: 'Kamera juda aplink objektą',
     turntable: 'Objektas sukasi ant platformos', pattern: 'Raštas', name: 'Modelio pavadinimas',
@@ -47,7 +49,9 @@ const messages = {
     cancelled: 'Generavimas atšauktas.', photoCount: 'Pasirinkite 20–32 nuotraukas.', fileRequired: 'Pasirinkite failą.',
     pendingJob: 'Prieš pradėdami kitą užduotį, tęskite esamą.',
     wheelLoading: 'Įkeliamas ratų paketas…', wheelMissing: 'Šiam modeliui reikia transporto priemonės paketo iš brėžinių užduoties.',
-    projectSaved: 'Ratų projektas išsaugotas.', designSaved: 'Ratų dizainas išsaugotas.', noDesign: 'Išsaugoto dizaino dar nėra.'
+    projectSaved: 'Ratų projektas išsaugotas.', designSaved: 'Ratų dizainas išsaugotas.', noDesign: 'Išsaugoto dizaino dar nėra.',
+    fitSaving: 'Saugomi pritaikyti ratai…', fitApplied: 'Ratai pritaikyti. Uždarykite ratų studiją, kad juos pamatytumėte.',
+    fitMismatch: 'Šis ratų dizainas skirtas kitai transporto priemonei.'
   }
 };
 
@@ -55,8 +59,23 @@ const byId = (id) => document.getElementById(id);
 const wait = () => new Promise((resolve) => setTimeout(resolve, 3000));
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+function fittedGlbMatches(bytes, hash) {
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 20 || bytes.byteLength > 40 * 1024 * 1024) return false;
+  try {
+    const header = new DataView(bytes);
+    const length = header.getUint32(12, true);
+    if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2 ||
+        header.getUint32(8, true) !== bytes.byteLength || header.getUint32(16, true) !== 0x4E4F534A ||
+        length > bytes.byteLength - 20) return false;
+    const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, length)));
+    return gltf.nodes?.some(node => node.extras?.wheel_fit_version === 1 && node.extras.source_model_sha256 === hash);
+  } catch {
+    return false;
+  }
+}
+
 export function initializeModelPipelines({
-  baseUrl, getContext, getLanguage, getModelFile, publish, wheelAsset, onCameraAvailability
+  baseUrl, getContext, getLanguage, getModelFile, publish, wheelAsset, onCameraAvailability, onFittedApplied
 }) {
   const open = byId('pipeline-open');
   const camera = byId('scan-open-button');
@@ -80,6 +99,7 @@ export function initializeModelPipelines({
   let wheelModel;
   let wheelSession = 0;
   let checking = false;
+  let pendingApply = Promise.resolve();
   const origin = new URL(baseUrl || location.origin, location.href).origin;
   const translate = (key) => messages[getLanguage()]?.[key] ?? messages.en[key];
   const storageKey = (owner) => `showroom-model-job:${origin}:${owner}`;
@@ -103,8 +123,7 @@ export function initializeModelPipelines({
     }
   }
 
-  function supportedWheelModel(context) {
-    const model = context.model;
+  function supportedWheelModel(context, model = context.model) {
     if (!context.owner || !idPattern.test(model?.id)) return false;
     return context.owner === 'local'
       ? model.source === 'blueprint'
@@ -277,12 +296,13 @@ export function initializeModelPipelines({
       wheelHost.append(iframe);
       const client = new WheelStudioClient({ iframe, url: studioUrl.href });
       studio = client;
-      await client.loadVehicle(await packageFile.arrayBuffer(), `${wheelModel.name}.zip`);
+      const vehicle = await client.loadVehicle(await packageFile.arrayBuffer(), `${wheelModel.name}.zip`);
       if (session !== wheelSession) return;
       const project = await wheelAsset(wheelModel, 'project.json', request);
       if (project) await client.loadProject(await project.text().then(JSON.parse));
       if (session !== wheelSession) return;
       const model = wheelModel;
+      const sourceHash = vehicle.source_model_sha256;
       const save = async (filename, data, key) => {
         try {
           await wheelAsset(model, filename, request, data);
@@ -291,10 +311,33 @@ export function initializeModelPipelines({
           if (session === wheelSession) wheelStatus.textContent = failure.message;
         }
       };
-      client.on('project-saved', ({ project: savedProject }) =>
-        void save('project.json', new Blob([JSON.stringify(savedProject)], { type: 'application/json' }), 'projectSaved'));
+      client.on('project-saved', ({ project: savedProject }) => {
+        if (savedProject?.source_model_sha256 !== sourceHash) {
+          wheelStatus.textContent = translate('fitMismatch');
+          return;
+        }
+        void save('project.json', new Blob([JSON.stringify(savedProject)], { type: 'application/json' }), 'projectSaved');
+      });
       client.on('design-exported', ({ bytes }) =>
         void save('design.zip', new Blob([bytes], { type: 'application/zip' }), 'designSaved'));
+      client.on('vehicle-applied', ({ bytes, project: fittedProject, source_model_sha256 }) => {
+        if (!sourceHash || source_model_sha256 !== sourceHash || fittedProject?.source_model_sha256 !== sourceHash ||
+            !fittedGlbMatches(bytes, sourceHash)) {
+          wheelStatus.textContent = translate('fitMismatch');
+          return;
+        }
+        wheelStatus.textContent = translate('fitSaving');
+        pendingApply = pendingApply.then(async () => {
+          if (getContext().owner !== context.owner) return;
+          await wheelAsset(model, 'project.json', request,
+            new Blob([JSON.stringify(fittedProject)], { type: 'application/json' }));
+          await wheelAsset(model, 'fitted.glb', request, new Blob([bytes], { type: 'model/gltf-binary' }));
+          if (session === wheelSession) wheelStatus.textContent = translate('fitApplied');
+          if (getContext().owner === context.owner) await onFittedApplied(model);
+        }).catch(failure => {
+          if (session === wheelSession) wheelStatus.textContent = failure.message;
+        });
+      });
       wheelDownload.disabled = false;
       wheelStatus.textContent = '';
     } catch (failure) {
@@ -346,6 +389,14 @@ export function initializeModelPipelines({
 
   return {
     render,
+    hasFittedVehicle(model) {
+      return supportedWheelModel(getContext(), model)
+        ? wheelAsset(model, 'fitted.glb', request, null, true)
+        : false;
+    },
+    getFittedVehicle(model) {
+      return supportedWheelModel(getContext(), model) ? wheelAsset(model, 'fitted.glb', request) : null;
+    },
     get cameraUsesPhotoWorker() { return health.photos === true; },
     submitCameraFrames(frames, name) {
       if (!health.photos || !activeOwner || busy || pending) throw new Error(translate('pendingJob'));

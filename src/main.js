@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { initializeModelPipelines } from './model-pipelines.js';
 
 const supportedLangs = ['en', 'lt'];
@@ -48,10 +49,12 @@ const i18n = {
   en: {
     title: 'Car Showroom',
     home: 'Home',
+    pauseRotation: 'Pause rotation',
+    resumeRotation: 'Resume rotation',
     toggleAriaLabel: 'Switch language',
     loading: 'Loading 3D showroom...',
     checkpoint2: (target) => `Checkpoint 2/4: Scene ready. Loading ${target}...`,
-    checkpoint3Success: (name) => `Checkpoint 3/4: Loaded ${name} on rotating platform.`,
+    checkpoint3Success: (name) => `Checkpoint 3/4: Loaded ${name}.`,
     checkpoint3Fail: (name) => `Checkpoint 3/4 failed: could not load ${name}.`,
     checkpoint4: 'Checkpoint 4/4: Renderer running.',
     defaultModelName: 'Default Car',
@@ -128,6 +131,7 @@ const i18n = {
     uploadInProgress: 'Uploading model...',
     uploadSuccess: (name) => `Model added: ${name}.`,
     uploadFail: (reason) => `Upload failed: ${reason}`,
+    wheelDisplayFail: (reason) => `Could not show fitted wheels: ${reason}`,
     renameInProgress: 'Renaming model...',
     renameSuccess: (name) => `Model renamed to ${name}.`,
     renameFail: (reason) => `Rename failed: ${reason}`,
@@ -164,10 +168,12 @@ const i18n = {
   lt: {
     title: 'Automobiliu Ekspozicija',
     home: 'Pradzia',
+    pauseRotation: 'Pristabdyti sukimą',
+    resumeRotation: 'Tęsti sukimą',
     toggleAriaLabel: 'Pakeisti kalba',
     loading: 'Kraunama 3D automobiliu ekspozicija...',
     checkpoint2: (target) => `Patikros taskas 2/4: Scena parengta. Ikeliamas ${target}...`,
-    checkpoint3Success: (name) => `Patikros taskas 3/4: Ikeltas modelis ${name} ant besisukancios platformos.`,
+    checkpoint3Success: (name) => `Patikros taškas 3/4: Įkeltas modelis ${name}.`,
     checkpoint3Fail: (name) => `Patikros taskas 3/4 nepavyko: nepavyko ikelti ${name}.`,
     checkpoint4: 'Patikros taskas 4/4: Atvaizdavimas veikia.',
     defaultModelName: 'Numatytas automobilis',
@@ -244,6 +250,7 @@ const i18n = {
     uploadInProgress: 'Ikeliamas modelis...',
     uploadSuccess: (name) => `Modelis pridetas: ${name}.`,
     uploadFail: (reason) => `Ikelimas nepavyko: ${reason}`,
+    wheelDisplayFail: (reason) => `Nepavyko parodyti pritaikytų ratų: ${reason}`,
     renameInProgress: 'Modelis pervadinamas...',
     renameSuccess: (name) => `Modelis pervadintas i ${name}.`,
     renameFail: (reason) => `Pervadinti nepavyko: ${reason}`,
@@ -291,6 +298,16 @@ const canvas = document.querySelector('#showroom');
 const status = document.querySelector('#status');
 const homeLink = document.querySelector('#home-link');
 const langToggle = document.querySelector('#lang-toggle');
+const rotationToggle = document.querySelector('#rotation-toggle');
+const rotationLabel = document.querySelector('#rotation-label');
+const rotationPreferenceKey = 'showroom-rotation';
+let rotationEnabled = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+try {
+  const preference = localStorage.getItem(rotationPreferenceKey);
+  if (preference === 'on' || preference === 'off') rotationEnabled = preference === 'on';
+} catch {
+  // Keep the default when browser storage is unavailable.
+}
 const modelPanelTitle = document.querySelector('#model-panel-title');
 const modelSelectLabel = document.querySelector('#model-select-label');
 const modelOriginLabel = document.querySelector('#model-origin-label');
@@ -353,6 +370,10 @@ let availableModels = [defaultModel];
 let selectedModelId = params.get('model') || defaultModelId;
 let activeModelRoot = null;
 let activeModelId = null;
+let fittedVehicleRoot = null;
+let fittedOperation = 0;
+const fittedControl = document.getElementById('fitted-wheels-control');
+const fittedToggle = document.getElementById('fitted-wheels-toggle');
 let uploadApiAvailable = true;
 let supabaseSession = null;
 let providerMode = supabaseConfigured ? 'supabase' : 'local';
@@ -402,6 +423,7 @@ function getFeedbackText(lang, key, meta) {
   if (key === 'uploadInProgress') return t.uploadInProgress;
   if (key === 'uploadSuccess') return t.uploadSuccess(meta);
   if (key === 'uploadFail') return t.uploadFail(meta);
+  if (key === 'wheelDisplayFail') return t.wheelDisplayFail(meta);
   if (key === 'renameInProgress') return t.renameInProgress;
   if (key === 'renameSuccess') return t.renameSuccess(meta);
   if (key === 'renameFail') return t.renameFail(meta);
@@ -798,6 +820,7 @@ function applyLanguage() {
     langToggle.textContent = currentLang === 'en' ? 'LT' : 'EN';
     langToggle.setAttribute('aria-label', t.toggleAriaLabel);
   }
+  updateRotationButton();
 
   if (modelPanelTitle) {
     modelPanelTitle.textContent = `${t.modelPanelTitle} (${getModelProviderLabel()})`;
@@ -908,11 +931,16 @@ function applyLanguage() {
   }
 }
 
-function removeActiveModel() {
-  if (!activeModelRoot) return;
+function updateRotationButton() {
+  const labels = i18n[currentLang];
+  rotationToggle.dataset.spinning = String(rotationEnabled);
+  rotationLabel.textContent = rotationEnabled ? labels.pauseRotation : labels.resumeRotation;
+}
 
-  turntableGroup.remove(activeModelRoot);
-  activeModelRoot.traverse((node) => {
+function disposeVehicle(root) {
+  if (!root) return;
+  turntableGroup.remove(root);
+  root.traverse((node) => {
     if (!node.isMesh) return;
 
     if (node.geometry) {
@@ -930,10 +958,89 @@ function removeActiveModel() {
       node.material.dispose();
     }
   });
+}
 
+function removeActiveModel() {
+  fittedOperation += 1;
+  disposeVehicle(fittedVehicleRoot);
+  fittedVehicleRoot = null;
+  fittedControl.hidden = true;
+  fittedToggle.checked = false;
+  disposeVehicle(activeModelRoot);
   activeModelRoot = null;
   activeModelId = null;
 }
+
+function fittedPreference(id, value) {
+  const key = `showroom-fitted-wheels:${id}`;
+  try {
+    if (value !== undefined) localStorage.setItem(key, value ? 'fitted' : 'original');
+    return localStorage.getItem(key) !== 'original';
+  } catch {
+    return value ?? true;
+  }
+}
+
+async function renderFittedVehicle() {
+  const operation = ++fittedOperation;
+  const original = activeModelRoot;
+  const model = getModelById(activeModelId);
+  if (!original || !model) return;
+  if (!fittedToggle.checked || fittedVehicleRoot) {
+    original.visible = !fittedToggle.checked;
+    if (fittedVehicleRoot) fittedVehicleRoot.visible = fittedToggle.checked;
+    return;
+  }
+  try {
+    const file = await modelPipelines.getFittedVehicle(model);
+    if (!file) throw new Error('The fitted vehicle is unavailable.');
+    if (operation !== fittedOperation) return;
+    const { scene } = await loader.parseAsync(await file.arrayBuffer(), '');
+    if (operation !== fittedOperation) {
+      disposeVehicle(scene);
+      return;
+    }
+    scene.position.copy(original.position);
+    scene.quaternion.copy(original.quaternion);
+    scene.scale.copy(original.scale);
+    scene.traverse(node => {
+      if (node.isMesh) node.receiveShadow = node.castShadow = true;
+    });
+    fittedVehicleRoot = scene;
+    original.visible = false;
+    turntableGroup.add(scene);
+  } catch (failure) {
+    if (operation !== fittedOperation) return;
+    fittedToggle.checked = false;
+    original.visible = true;
+    setFeedback('wheelDisplayFail', failure.message);
+  }
+}
+
+async function syncFittedVehicle(model, applied = false) {
+  if (activeModelId !== model.id) return;
+  const operation = ++fittedOperation;
+  disposeVehicle(fittedVehicleRoot);
+  fittedVehicleRoot = null;
+  activeModelRoot.visible = true;
+  fittedToggle.checked = false;
+  fittedControl.hidden = true;
+  try {
+    const exists = applied || await modelPipelines.hasFittedVehicle(model);
+    if (!exists || operation !== fittedOperation || activeModelId !== model.id) return;
+    fittedControl.hidden = false;
+    fittedToggle.checked = applied ? fittedPreference(model.id, true) : fittedPreference(model.id);
+    await renderFittedVehicle();
+  } catch (failure) {
+    if (operation === fittedOperation) setFeedback('wheelDisplayFail', failure.message);
+  }
+}
+
+fittedToggle.addEventListener('change', () => {
+  if (!activeModelId) return;
+  fittedPreference(activeModelId, fittedToggle.checked);
+  void renderFittedVehicle();
+});
 
 function normalizeModel(model) {
   const box = new THREE.Box3().setFromObject(model);
@@ -1244,6 +1351,7 @@ async function loadModel(modelEntry) {
     activeModelRoot = model;
     activeModelId = modelEntry.id;
     setStatus('checkpoint3Success', getModelDisplayName(modelEntry));
+    void syncFittedVehicle(modelEntry);
   } catch (error) {
     console.error(error);
     setStatus('checkpoint3Fail', getModelDisplayName(modelEntry));
@@ -1538,7 +1646,7 @@ async function deleteModelInSupabase(model) {
   if (model.storagePath) {
     const wheelPath = `${supabaseSession.user.id}/wheels/${model.id}`;
     const { error: removeError } = await supabaseClient.storage.from(supabaseBucket).remove([
-      model.storagePath, ...['vehicle.zip', 'project.json', 'design.zip'].map((file) => `${wheelPath}/${file}`)
+      model.storagePath, ...['vehicle.zip', 'project.json', 'design.zip', 'fitted.glb'].map((file) => `${wheelPath}/${file}`)
     ]);
     if (removeError) {
       console.warn('Storage cleanup warning:', removeError.message);
@@ -2366,18 +2474,29 @@ applyLanguage();
 setStatus('loading');
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#0b0f16');
-scene.fog = new THREE.Fog(0x0b0f16, 12, 26);
 
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
 camera.position.set(2.5, 1.2, 4);
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setClearAlpha(0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+function resizeShowroom() {
+  const { innerWidth: width, innerHeight: height } = window;
+  const compact = width <= 640;
+  const horizontalOffset = compact ? 0 : Math.round(Math.min(width * 0.075, 100));
+  const verticalOffset = compact ? Math.round(height * 0.22) : 0;
+  camera.fov = compact ? 52 : 46;
+  camera.setViewOffset(width, height, horizontalOffset, verticalOffset, width, height);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(width, height);
+}
+
+resizeShowroom();
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -2386,78 +2505,83 @@ controls.maxDistance = 9;
 controls.minDistance = 2.2;
 controls.maxPolarAngle = Math.PI * 0.48;
 
-const hemiLight = new THREE.HemisphereLight(0xdbe8ff, 0x0b1019, 0.55);
+const studioLighting = new RoomEnvironment();
+const reflectionGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = reflectionGenerator.fromScene(studioLighting, 0.04).texture;
+scene.environmentIntensity = 0.55;
+reflectionGenerator.dispose();
+studioLighting.dispose();
+
+const hemiLight = new THREE.HemisphereLight(0xe8f0ff, 0x9299a5, 1.05);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff5eb, 1.35);
-keyLight.position.set(4.5, 6, 2.8);
+const keyLight = new THREE.DirectionalLight(0xfff3e8, 2.05);
+keyLight.position.set(4.5, 5.5, 4);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(1024, 1024);
 keyLight.shadow.camera.near = 0.5;
 keyLight.shadow.camera.far = 20;
-keyLight.shadow.camera.left = -5;
-keyLight.shadow.camera.right = 5;
-keyLight.shadow.camera.top = 5;
-keyLight.shadow.camera.bottom = -5;
+keyLight.shadow.camera.left = -3.2;
+keyLight.shadow.camera.right = 3.2;
+keyLight.shadow.camera.top = 3.2;
+keyLight.shadow.camera.bottom = -3.2;
+keyLight.shadow.normalBias = 0.013;
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xa8c4ff, 0.65);
-fillLight.position.set(-5, 3.2, -2.2);
+const fillLight = new THREE.DirectionalLight(0xf0f5ff, 1.05);
+fillLight.position.set(-4, 2.6, 3.6);
 scene.add(fillLight);
 
-const rimLight = new THREE.SpotLight(0x9ec6ff, 1.3, 22, Math.PI / 7, 0.45, 1.4);
-rimLight.position.set(0, 4.5, -5.8);
-rimLight.target.position.set(0, 1, 0);
-scene.add(rimLight, rimLight.target);
+const rimLight = new THREE.DirectionalLight(0xe2edff, 1.15);
+rimLight.position.set(-2, 4.5, -5.8);
+scene.add(rimLight);
 
 const floor = new THREE.Mesh(
-  new THREE.CircleGeometry(10, 80),
-  new THREE.MeshStandardMaterial({ color: '#171d28', roughness: 0.92, metalness: 0.1 })
+  new THREE.PlaneGeometry(30, 30),
+  new THREE.ShadowMaterial({ opacity: 0.32 })
 );
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
 
 const platform = new THREE.Mesh(
-  new THREE.CylinderGeometry(1.9, 2.05, 0.22, 80),
+  new THREE.CylinderGeometry(1.53, 1.65, 0.22, 80),
   new THREE.MeshStandardMaterial({
-    color: '#2f3644',
-    roughness: 0.32,
-    metalness: 0.5
+    color: '#344153',
+    roughness: 0.54,
+    metalness: 0.36
   })
 );
 platform.position.y = 0.11;
+platform.castShadow = true;
 platform.receiveShadow = true;
 scene.add(platform);
 
 const platformTop = new THREE.Mesh(
-  new THREE.CylinderGeometry(1.76, 1.76, 0.03, 80),
+  new THREE.CylinderGeometry(1.51, 1.54, 0.03, 80),
   new THREE.MeshStandardMaterial({
-    color: '#8d949f',
-    roughness: 0.22,
-    metalness: 0.78
+    color: '#627186',
+    roughness: 0.62,
+    metalness: 0.23
   })
 );
 platformTop.position.y = 0.235;
 platformTop.receiveShadow = true;
 scene.add(platformTop);
 
-const backdrop = new THREE.Mesh(
-  new THREE.CylinderGeometry(8, 8, 6, 72, 1, true, Math.PI * 0.2, Math.PI * 0.6),
-  new THREE.MeshStandardMaterial({
-    color: '#0f1520',
-    metalness: 0.25,
-    roughness: 0.65,
-    side: THREE.BackSide
-  })
-);
-backdrop.position.set(0, 2.8, -3.1);
-scene.add(backdrop);
-
 const turntableGroup = new THREE.Group();
-turntableGroup.position.y = 0.235;
+turntableGroup.position.y = 0.25;
 scene.add(turntableGroup);
 
+rotationToggle.addEventListener('click', () => {
+  rotationEnabled = !rotationEnabled;
+  updateRotationButton();
+  try {
+    localStorage.setItem(rotationPreferenceKey, rotationEnabled ? 'on' : 'off');
+  } catch {
+    // The control still works for the current visit.
+  }
+});
 const loader = new GLTFLoader();
 const objLoader = new OBJLoader();
 const mtlLoader = new MTLLoader();
@@ -2584,12 +2708,7 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-});
+window.addEventListener('resize', resizeShowroom);
 
 async function initializeSupabaseAuth() {
   if (!supabaseClient) {
@@ -2632,10 +2751,12 @@ async function initializeModels() {
   await loadModel(selectedModel);
 }
 
-async function wheelArtifact(model, file, request, data) {
+async function wheelArtifact(model, file, request, data, checkOnly = false) {
   if (providerMode === 'local') {
     try {
-      const response = await request(`wheels/${model.id}/${file}`, data ? { method: 'PUT', body: data } : {});
+      const options = checkOnly ? { method: 'HEAD' } : data ? { method: 'PUT', body: data } : {};
+      const response = await request(`wheels/${model.id}/${file}`, options);
+      if (checkOnly) return true;
       return data ? null : response.blob();
     } catch (error) {
       if (!data && error.status === 404) return null;
@@ -2654,7 +2775,9 @@ async function wheelArtifact(model, file, request, data) {
   }
   const { data: objects, error: listError } = await bucket.list(folder, { search: file });
   if (listError) throw listError;
-  if (!objects?.some((object) => object.name === file)) return null;
+  const exists = objects?.some((object) => object.name === file);
+  if (checkOnly) return Boolean(exists);
+  if (!exists) return null;
   const { data: artifact, error } = await bucket.download(path);
   if (error) throw error;
   return artifact;
@@ -2677,8 +2800,13 @@ async function publishPipelineJob(job, request, owner) {
   return model;
 }
 
-function animate() {
-  turntableGroup.rotation.y += 0.0035;
+let previousFrameTime;
+function animate(time = performance.now()) {
+  if (rotationEnabled && previousFrameTime !== undefined) {
+    const seconds = Math.max(0, Math.min((time - previousFrameTime) / 1000, 0.05));
+    turntableGroup.rotation.y += seconds * 0.21;
+  }
+  previousFrameTime = time;
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
@@ -2700,6 +2828,7 @@ modelPipelines = initializeModelPipelines({
   },
   publish: publishPipelineJob,
   wheelAsset: wheelArtifact,
+  onFittedApplied: (model) => syncFittedVehicle(model, true),
   onCameraAvailability: (available) => {
     pipelineCameraAvailable = available;
     updateScanControls();
