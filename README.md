@@ -8,6 +8,7 @@ A game-inspired 3D car showroom built with `Three.js` and `Vite`, now with authe
 
 ## Highlights
 
+- Pause or resume the turntable from the top-left controls. Camera orbit and zoom work in either state.
 - Upload `.glb` files from the web UI.
 - Capture a guided phone camera scan and turn keyframes into a low-detail photogrammetry model.
 - Persist model metadata + files in Supabase (`Auth` + `Postgres` + `Storage`).

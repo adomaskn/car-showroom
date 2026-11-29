@@ -1,7 +1,7 @@
 :root {
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
   color: #f3f5f9;
-  background: #0e1117;
+  background: #27384b;
 }
 
 * {
@@ -11,7 +11,10 @@
 body {
   margin: 0;
   overflow: hidden;
-  background: radial-gradient(circle at 20% 10%, #202938, #0e1117 55%);
+  background:
+    radial-gradient(ellipse at 44% 34%, rgba(156, 182, 204, 0.48), transparent 55%),
+    radial-gradient(ellipse at 50% 82%, rgba(71, 100, 126, 0.48), transparent 60%),
+    linear-gradient(158deg, #40566c, #2a3b51 62%, #1c2b3e);
 }
 
 #showroom {
@@ -20,11 +23,18 @@ body {
   height: 100vh;
 }
 
-#home-link {
+#showroom-actions {
   position: fixed;
   top: 16px;
   left: 16px;
   z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#home-link,
+#rotation-toggle {
   padding: 10px 14px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
@@ -36,6 +46,28 @@ body {
   letter-spacing: 0.01em;
   backdrop-filter: blur(6px);
   transition: transform 160ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+
+#rotation-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.rotation-icon {
+  width: 10px;
+  height: 12px;
+  border: solid currentColor;
+  border-width: 0 3px;
+}
+
+#rotation-toggle[data-spinning="false"] .rotation-icon {
+  width: 0;
+  height: 0;
+  border-width: 6px 0 6px 9px;
+  border-color: transparent transparent transparent currentColor;
 }
 
 #lang-toggle {
@@ -328,7 +360,8 @@ body {
   color: #afc1dd;
 }
 
-#home-link:hover {
+#home-link:hover,
+#rotation-toggle:hover {
   transform: translateY(-1px);
   background: rgba(24, 31, 44, 0.9);
   border-color: rgba(255, 255, 255, 0.35);
@@ -340,7 +373,8 @@ body {
   border-color: rgba(255, 255, 255, 0.35);
 }
 
-#home-link:active {
+#home-link:active,
+#rotation-toggle:active {
   transform: translateY(0);
 }
 
@@ -348,6 +382,8 @@ body {
   transform: translateY(0);
 }
 
+#home-link:focus-visible,
+#rotation-toggle:focus-visible,
 #lang-toggle:focus-visible {
   outline: 2px solid rgba(171, 199, 255, 0.9);
   outline-offset: 2px;
@@ -582,16 +618,18 @@ body {
 
 @media (max-width: 640px) {
   #home-link,
+  #rotation-toggle,
   #lang-toggle {
-    top: 12px;
     padding: 8px 10px;
   }
 
-  #home-link {
+  #showroom-actions {
+    top: 12px;
     left: 12px;
   }
 
   #lang-toggle {
+    top: 12px;
     right: 12px;
     min-width: 48px;
   }
