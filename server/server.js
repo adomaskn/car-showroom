@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createModelPipelines } from './model-pipelines.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,9 +15,11 @@ const projectRoot = path.resolve(__dirname, '..');
 loadEnvFile(path.join(projectRoot, '.env'));
 loadEnvFile(path.join(projectRoot, '.env.local'));
 
-const dataDir = path.join(__dirname, 'data');
+const dataDir = path.resolve(projectRoot, process.env.MODEL_LIBRARY_DATA_DIR || path.join(__dirname, 'data'));
 const dataFile = path.join(dataDir, 'models.json');
-const uploadDir = path.join(projectRoot, 'public', 'models', 'uploads');
+const uploadDir = process.env.MODEL_LIBRARY_DATA_DIR
+  ? path.join(dataDir, 'uploads')
+  : path.join(projectRoot, 'public', 'models', 'uploads');
 const distDir = path.join(projectRoot, 'dist');
 const blenderObjToGlbScript = path.join(__dirname, 'scripts', 'obj-to-glb.py');
 const blenderFramesToPreviewScript = path.join(__dirname, 'scripts', 'frames-to-preview-glb.py');
@@ -25,6 +28,7 @@ const blenderFramesToReliefScript = path.join(__dirname, 'scripts', 'frames-to-r
 const appBasePath = '/car-showroom';
 const maxUploadBytes = 40 * 1024 * 1024;
 const port = Number(process.env.PORT || 8787);
+const host = process.env.HOST?.trim() || '127.0.0.1';
 const devMode = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
 const photogrammetryApiUrl = normalizeOptionalUrl(
   process.env.PHOTOGRAMMETRY_API_URL || process.env.RECONSTRUCTION_API_URL || ''
@@ -94,7 +98,8 @@ const mimeByExtension = new Map([
   ['.png', 'image/png'],
   ['.ply', 'application/octet-stream'],
   ['.svg', 'image/svg+xml'],
-  ['.webp', 'image/webp']
+  ['.webp', 'image/webp'],
+  ['.zip', 'application/zip']
 ]);
 
 function createHttpError(status, message) {
@@ -182,7 +187,7 @@ function getCorsOrigin(req) {
 }
 
 function applyCors(req, res, pathname) {
-  if (!pathname.startsWith('/api/') && !pathname.startsWith('/uploads/')) {
+  if (!pathname.startsWith('/api/') && !pathname.startsWith('/uploads/') && !pathname.startsWith('/wheel-studio/')) {
     return false;
   }
 
@@ -192,7 +197,7 @@ function applyCors(req, res, pathname) {
     res.setHeader('Vary', 'Origin');
   }
 
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept');
   res.setHeader('Access-Control-Max-Age', '86400');
   return true;
@@ -256,9 +261,20 @@ async function readDatabase() {
 }
 
 async function writeDatabase(database) {
-  await ensureStorage();
-  const payload = JSON.stringify(database, null, 2);
-  await fs.writeFile(dataFile, payload);
+  const temporary = path.join(dataDir, `models-${crypto.randomUUID()}.tmp`);
+  try {
+    await fs.writeFile(temporary, JSON.stringify(database, null, 2));
+    await fs.rename(temporary, dataFile);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+let databaseWrite = Promise.resolve();
+function withDatabaseLock(callback) {
+  const result = databaseWrite.then(async () => callback(await readDatabase()));
+  databaseWrite = result.catch(() => {});
+  return result;
 }
 
 function readJsonBody(req, byteLimit) {
@@ -461,7 +477,7 @@ async function sendStaticFile(res, absolutePath) {
   return true;
 }
 
-async function storeModelBuffer({ fileName, data, name, uploadedBy = '', source = 'upload' }) {
+async function storeModelBuffer({ id = crypto.randomUUID(), fileName, data, name, uploadedBy = '', source = 'upload' }) {
   const originalFileName = typeof fileName === 'string' ? fileName.trim() : '';
   if (!originalFileName) {
     throw createHttpError(400, 'fileName is required.');
@@ -486,10 +502,9 @@ async function storeModelBuffer({ fileName, data, name, uploadedBy = '', source 
   const fileSlug = toFileSlug(originalFileName);
   const uniqueFileName = `${Date.now()}-${fileSlug}-${crypto.randomBytes(4).toString('hex')}.glb`;
   const destination = path.join(uploadDir, uniqueFileName);
-  await fs.writeFile(destination, data);
 
   const modelRecord = {
-    id: crypto.randomUUID(),
+    id,
     name: deriveModelName(originalFileName, name),
     path: `/uploads/${uniqueFileName}`,
     source,
@@ -499,16 +514,23 @@ async function storeModelBuffer({ fileName, data, name, uploadedBy = '', source 
     createdAt: new Date().toISOString()
   };
 
-  const database = await readDatabase();
-  database.uploads.push(modelRecord);
-  await writeDatabase(database);
-
-  return modelRecord;
+  return withDatabaseLock(async (database) => {
+    const existing = database.uploads.find((model) => model.id === id);
+    if (existing) return existing;
+    await fs.writeFile(destination, data);
+    try {
+      database.uploads.push(modelRecord);
+      await writeDatabase(database);
+      return modelRecord;
+    } catch (error) {
+      await fs.rm(destination, { force: true });
+      throw error;
+    }
+  });
 }
 
 async function handleGetModels(res) {
-  const database = await readDatabase();
-  const models = await pruneBrokenUploadRecords(database);
+  const models = await withDatabaseLock(pruneBrokenUploadRecords);
   sendJson(res, 200, { models });
 }
 
@@ -1026,9 +1048,10 @@ async function storeModelAssetFolder({ sourceDir, modelFile, name, uploadedBy = 
     createdAt: new Date().toISOString()
   };
 
-  const database = await readDatabase();
-  database.uploads.push(modelRecord);
-  await writeDatabase(database);
+  await withDatabaseLock(async (database) => {
+    database.uploads.push(modelRecord);
+    await writeDatabase(database);
+  });
 
   return modelRecord;
 }
@@ -1450,35 +1473,26 @@ async function handleRenameModel(req, res, modelId) {
     throw createHttpError(400, 'Model name is required.');
   }
 
-  const database = await readDatabase();
-  const modelIndex = database.uploads.findIndex((model) => model.id === modelId);
-
-  if (modelIndex < 0) {
-    throw createHttpError(404, 'Model not found.');
-  }
-
-  const updatedModel = {
-    ...database.uploads[modelIndex],
-    name: nextName,
-    updatedAt: new Date().toISOString()
-  };
-
-  database.uploads[modelIndex] = updatedModel;
-  await writeDatabase(database);
+  const updatedModel = await withDatabaseLock(async (database) => {
+    const modelIndex = database.uploads.findIndex((model) => model.id === modelId);
+    if (modelIndex < 0) throw createHttpError(404, 'Model not found.');
+    const model = { ...database.uploads[modelIndex], name: nextName, updatedAt: new Date().toISOString() };
+    database.uploads[modelIndex] = model;
+    await writeDatabase(database);
+    return model;
+  });
 
   sendJson(res, 200, { model: updatedModel });
 }
 
 async function handleDeleteModel(res, modelId) {
-  const database = await readDatabase();
-  const modelIndex = database.uploads.findIndex((model) => model.id === modelId);
-
-  if (modelIndex < 0) {
-    throw createHttpError(404, 'Model not found.');
-  }
-
-  const [removedModel] = database.uploads.splice(modelIndex, 1);
-  await writeDatabase(database);
+  const removedModel = await withDatabaseLock(async (database) => {
+    const modelIndex = database.uploads.findIndex((model) => model.id === modelId);
+    if (modelIndex < 0) throw createHttpError(404, 'Model not found.');
+    const [model] = database.uploads.splice(modelIndex, 1);
+    await writeDatabase(database);
+    return model;
+  });
 
   const assetRootPath = removedModel.assetRoot ? toUploadFilePath(removedModel.assetRoot) : null;
   const filePath = toUploadFilePath(removedModel.path);
@@ -1489,6 +1503,9 @@ async function handleDeleteModel(res, modelId) {
   if (cleanup.error) {
     console.warn(`[model-server] File cleanup warning for model ${modelId}:`, cleanup.error.message);
   }
+  await modelPipelines.removeWheelFiles(modelId).catch((error) => {
+    console.warn(`[model-server] Wheel artifact cleanup for ${modelId}:`, error.message);
+  });
 
   sendJson(res, 200, {
     deleted: true,
@@ -1552,6 +1569,13 @@ async function handleBuiltApp(res, pathname) {
   }
 }
 
+const modelPipelines = createModelPipelines({
+  projectRoot, dataDir, sendJson, storeModel: storeModelBuffer,
+  cameraAvailable: process.env.MODEL_PIPELINE_LOCAL === 'true' && Boolean(photogrammetryApiUrl || meshroomBatchPath ||
+    (blenderPath && ['photorelief', 'relief', 'preview', 'photostack'].includes(photogrammetryLocalMode))),
+  hasModel: async (id) => (await readDatabase()).uploads.find((model) => model.id === id)
+});
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -1562,6 +1586,15 @@ const server = http.createServer(async (req, res) => {
     if (isCorsRequest && req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    if (await modelPipelines.handle(req, res, url)) return;
+
+    if (req.method === 'GET' && pathname.startsWith('/wheel-studio/')) {
+      const candidate = modelPipelines.studioReady() && normalizePathInside(modelPipelines.wheelDist,
+        pathname.slice('/wheel-studio/'.length) || 'index.html');
+      if (!candidate || !await sendStaticFile(res, candidate)) sendNotFound(res);
       return;
     }
 
@@ -1618,7 +1651,7 @@ const server = http.createServer(async (req, res) => {
 
 await ensureStorage();
 
-server.listen(port, () => {
+server.listen(port, host, () => {
   const mode = devMode ? 'development API mode' : 'production web mode';
   console.log(`[model-server] Running in ${mode} at http://localhost:${port}`);
 });

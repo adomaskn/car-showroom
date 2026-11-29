@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { initializeModelPipelines } from './model-pipelines.js';
 
 const supportedLangs = ['en', 'lt'];
 const params = new URLSearchParams(window.location.search);
@@ -37,13 +38,11 @@ const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 const supabaseBucket = (import.meta.env.VITE_SUPABASE_STORAGE_BUCKET || 'car-models').trim();
 const supabaseModelsTable = (import.meta.env.VITE_SUPABASE_MODELS_TABLE || 'car_models').trim();
-const photogrammetryEndpoint = normalizeOptionalUrl(
-  import.meta.env.VITE_PHOTOGRAMMETRY_API_URL ||
-  import.meta.env.VITE_RECONSTRUCTION_API_URL ||
-  ''
-);
-const usesLocalPhotogrammetryEndpoint = !photogrammetryEndpoint;
 const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+const modelPipelineBaseUrl = normalizeOptionalUrl(import.meta.env.VITE_MODEL_PIPELINE_API_URL);
+let modelPipelines;
+let pipelineCameraAvailable = false;
+const scanMinimum = () => modelPipelines?.cameraUsesPhotoWorker ? 20 : minScanFrames;
 
 const i18n = {
   en: {
@@ -539,7 +538,7 @@ function getScanDebugState() {
     };
   }
 
-  if (scanFrames.length >= minScanFrames) {
+  if (scanFrames.length >= scanMinimum()) {
     return {
       stageKey: 'scanDebugStageReady',
       actionKey: 'scanDebugActionBuild',
@@ -578,7 +577,7 @@ function updateScanDebug() {
   if (scanDebugDetail) {
     scanDebugDetail.textContent = t.scanDebugDetail(
       scanFrames.length,
-      minScanFrames,
+      scanMinimum(),
       latestFrame?.width || 0,
       latestFrame?.height || 0,
       scanDroppedFrameCount
@@ -594,15 +593,14 @@ function updateScanDebug() {
 function updateScanControls() {
   const cameraSupported = Boolean(navigator.mediaDevices?.getUserMedia);
   const hasCamera = Boolean(scanStream);
-  const hasEnoughFrames = scanFrames.length >= minScanFrames;
-  const canSubmitScan = usesLocalPhotogrammetryEndpoint || !supabaseConfigured || Boolean(supabaseSession?.user);
+  const hasEnoughFrames = scanFrames.length >= scanMinimum();
 
   if (scanStartCameraButton) {
-    scanStartCameraButton.disabled = scanIsSubmitting || scanIsRecording || hasCamera || !cameraSupported;
+    scanStartCameraButton.disabled = !pipelineCameraAvailable || scanIsSubmitting || scanIsRecording || hasCamera || !cameraSupported;
   }
 
   if (scanRecordButton) {
-    scanRecordButton.disabled = scanIsSubmitting || scanIsRecording || !hasCamera;
+    scanRecordButton.disabled = !pipelineCameraAvailable || scanIsSubmitting || scanIsRecording || !hasCamera;
   }
 
   if (scanStopButton) {
@@ -610,7 +608,7 @@ function updateScanControls() {
   }
 
   if (scanSubmitButton) {
-    scanSubmitButton.disabled = scanIsSubmitting || scanIsRecording || !hasEnoughFrames || !canSubmitScan;
+    scanSubmitButton.disabled = !pipelineCameraAvailable || scanIsSubmitting || scanIsRecording || !hasEnoughFrames;
   }
 
   if (scanCloseButton) {
@@ -781,6 +779,7 @@ function syncModelActions() {
   }
 
   updateModelOriginUi();
+  modelPipelines?.render();
 }
 
 function applyLanguage() {
@@ -969,9 +968,6 @@ function renderModelOptions() {
   if (!modelSelect) return;
 
   const hasSelectedModel = availableModels.some((model) => model.id === selectedModelId);
-  if (!hasSelectedModel) {
-    selectedModelId = defaultModelId;
-  }
 
   modelSelect.innerHTML = '';
 
@@ -982,7 +978,7 @@ function renderModelOptions() {
     modelSelect.appendChild(option);
   }
 
-  modelSelect.value = selectedModelId;
+  modelSelect.value = hasSelectedModel ? selectedModelId : defaultModelId;
 }
 
 function normalizeModelName(value) {
@@ -1274,7 +1270,7 @@ async function refreshModelLibrary() {
       }
     }
 
-    if (usesLocalPhotogrammetryEndpoint) {
+    if (!modelPipelineBaseUrl) {
       try {
         localModels = await fetchLocalModels();
         localAvailable = true;
@@ -1378,18 +1374,26 @@ async function uploadModelToLocalApi(file, fallbackName) {
   return payload.model;
 }
 
-async function uploadModelToSupabase(file, fallbackName) {
+async function uploadModelToSupabase(file, fallbackName, generatedId) {
   if (!supabaseClient || !supabaseSession?.user) {
     throw new Error('Not signed in.');
   }
 
   const normalizedName = normalizeModelName(fallbackName || file.name.replace(/\.glb$/i, '') || 'Uploaded Model');
-  const storagePath = `${supabaseSession.user.id}/${Date.now()}-${toFileSlug(file.name)}-${randomSuffix()}.glb`;
+  const userId = supabaseSession.user.id;
+  if (generatedId) {
+    const { data, error } = await supabaseClient.from(supabaseModelsTable).select('*').eq('id', generatedId).maybeSingle();
+    if (error) throw error;
+    if (data) return mapSupabaseRowToModel(data);
+  }
+  const storagePath = generatedId
+    ? `${userId}/generated/${generatedId}.glb`
+    : `${userId}/${Date.now()}-${toFileSlug(file.name)}-${randomSuffix()}.glb`;
 
   const { error: uploadError } = await supabaseClient.storage.from(supabaseBucket).upload(storagePath, file, {
     cacheControl: '3600',
     contentType: 'model/gltf-binary',
-    upsert: false
+    upsert: Boolean(generatedId)
   });
 
   if (uploadError) {
@@ -1401,6 +1405,7 @@ async function uploadModelToSupabase(file, fallbackName) {
     storage_path: storagePath,
     original_file_name: file.name
   };
+  if (generatedId) Object.assign(insertPayload, { id: generatedId, user_id: userId });
 
   const uploaderEmail = getSessionUsername(supabaseSession);
   if (supabaseSupportsUploaderEmail !== false && uploaderEmail) {
@@ -1430,7 +1435,12 @@ async function uploadModelToSupabase(file, fallbackName) {
   }
 
   if (insertError) {
-    await supabaseClient.storage.from(supabaseBucket).remove([storagePath]);
+    if (generatedId && insertError.code === '23505') {
+      const { data: existing, error } = await supabaseClient.from(supabaseModelsTable).select('*').eq('id', generatedId).single();
+      if (error) throw error;
+      return mapSupabaseRowToModel(existing);
+    }
+    if (!generatedId) await supabaseClient.storage.from(supabaseBucket).remove([storagePath]);
     throw insertError;
   }
 
@@ -1526,7 +1536,10 @@ async function deleteModelInSupabase(model) {
   }
 
   if (model.storagePath) {
-    const { error: removeError } = await supabaseClient.storage.from(supabaseBucket).remove([model.storagePath]);
+    const wheelPath = `${supabaseSession.user.id}/wheels/${model.id}`;
+    const { error: removeError } = await supabaseClient.storage.from(supabaseBucket).remove([
+      model.storagePath, ...['vehicle.zip', 'project.json', 'design.zip'].map((file) => `${wheelPath}/${file}`)
+    ]);
     if (removeError) {
       console.warn('Storage cleanup warning:', removeError.message);
     }
@@ -1738,8 +1751,8 @@ function stopScanRecording() {
 
   setScanInstruction('scanInstructionFinish');
 
-  if (scanFrames.length < minScanFrames) {
-    setScanStatus('scanTooFewFrames', minScanFrames);
+  if (scanFrames.length < scanMinimum()) {
+    setScanStatus('scanTooFewFrames', scanMinimum());
   } else {
     setScanStatus('scanRecordingStopped', scanFrames.length);
   }
@@ -1872,7 +1885,7 @@ function delay(ms) {
 }
 
 function getPhotogrammetryRequestUrl() {
-  return photogrammetryEndpoint || '/api/photogrammetry';
+  return new URL('/api/photogrammetry', modelPipelineBaseUrl || location.origin).href;
 }
 
 function resolvePhotogrammetryStatusUrl(statusUrl, requestUrl) {
@@ -2078,20 +2091,26 @@ async function persistPhotogrammetryResult(result, fallbackName) {
 }
 
 async function createModelFromScan() {
-  if (scanFrames.length < minScanFrames) {
-    setScanStatus('scanTooFewFrames', minScanFrames);
-    return;
-  }
-
-  if (!usesLocalPhotogrammetryEndpoint && providerMode === 'supabase' && !supabaseSession?.user) {
-    setFeedback('authRequired');
-    setScanStatus('authRequired');
-    updateScanControls();
+  if (!pipelineCameraAvailable) return;
+  if (scanFrames.length < scanMinimum()) {
+    setScanStatus('scanTooFewFrames', scanMinimum());
     return;
   }
 
   const datePart = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const modelName = normalizeModelName(`Photogrammetry Scan ${datePart}`);
+
+  if (modelPipelines?.cameraUsesPhotoWorker) {
+    const frameCount = Math.min(scanFrames.length, 32);
+    const frames = Array.from({ length: frameCount }, (_, i) => {
+      const frame = scanFrames[Math.round(i * (scanFrames.length - 1) / (frameCount - 1))];
+      const bytes = Uint8Array.from(atob(frame.dataBase64), (character) => character.charCodeAt(0));
+      return new File([bytes], `photo-${i + 1}.jpg`, { type: 'image/jpeg' });
+    });
+    closeScanPanel();
+    modelPipelines.submitCameraFrames(frames, modelName);
+    return;
+  }
 
   scanIsSubmitting = true;
   setScanStatus('scanPhotogrammetryInProgress');
@@ -2613,6 +2632,51 @@ async function initializeModels() {
   await loadModel(selectedModel);
 }
 
+async function wheelArtifact(model, file, request, data) {
+  if (providerMode === 'local') {
+    try {
+      const response = await request(`wheels/${model.id}/${file}`, data ? { method: 'PUT', body: data } : {});
+      return data ? null : response.blob();
+    } catch (error) {
+      if (!data && error.status === 404) return null;
+      throw error;
+    }
+  }
+  const userId = supabaseSession?.user.id;
+  if (!userId || model.userId !== userId) throw new Error('Sign in to access this model.');
+  const bucket = supabaseClient.storage.from(supabaseBucket);
+  const folder = `${userId}/wheels/${model.id}`;
+  const path = `${folder}/${file}`;
+  if (data) {
+    const { error } = await bucket.upload(path, data, { upsert: true, contentType: data.type });
+    if (error) throw error;
+    return null;
+  }
+  const { data: objects, error: listError } = await bucket.list(folder, { search: file });
+  if (listError) throw listError;
+  if (!objects?.some((object) => object.name === file)) return null;
+  const { data: artifact, error } = await bucket.download(path);
+  if (error) throw error;
+  return artifact;
+}
+
+async function publishPipelineJob(job, request, owner) {
+  let model;
+  if (providerMode === 'local') {
+    ({ model } = await request(`jobs/${job.id}/publish`, { method: 'POST' }).then((response) => response.json()));
+  } else {
+    if (job.hasWheelPackage) {
+      const vehicle = await request(`jobs/${job.id}/wheel-package.zip`).then((response) => response.blob());
+      await wheelArtifact({ id: job.id, userId: owner }, 'vehicle.zip', request, vehicle);
+    }
+    const blob = await request(`jobs/${job.id}/model.glb`).then((response) => response.blob());
+    if (supabaseSession?.user.id !== owner) throw new Error('Sign in to save this model.');
+    model = await uploadModelToSupabase(new File([blob], `${job.kind}-model.glb`, { type: blob.type }), job.name, job.id);
+  }
+  if (providerMode === 'local' || supabaseSession?.user.id === owner) await selectAndLoadCreatedModel(model);
+  return model;
+}
+
 function animate() {
   turntableGroup.rotation.y += 0.0035;
   controls.update();
@@ -2620,6 +2684,28 @@ function animate() {
   requestAnimationFrame(animate);
 }
 
+modelPipelines = initializeModelPipelines({
+  baseUrl: modelPipelineBaseUrl,
+  getLanguage: () => currentLang,
+  getContext: () => ({
+    owner: providerMode === 'local' ? 'local' : supabaseSession?.user.id ?? null,
+    token: supabaseSession?.access_token,
+    model: getModelById(selectedModelId)
+  }),
+  getModelFile: async () => {
+    const model = getModelById(selectedModelId);
+    const asset = await resolveModelAssetPath(model);
+    if (getModelFormat(model, asset) !== 'glb') throw new Error('Choose a GLB model first.');
+    return fetchGlbFileFromUrl(asset, 'model.glb');
+  },
+  publish: publishPipelineJob,
+  wheelAsset: wheelArtifact,
+  onCameraAvailability: (available) => {
+    pipelineCameraAvailable = available;
+    updateScanControls();
+    updateScanStats();
+  }
+});
 await initializeModels();
 animate();
 setStatus('checkpoint4');

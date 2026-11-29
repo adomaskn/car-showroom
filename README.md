@@ -2,6 +2,10 @@
 
 A game-inspired 3D car showroom built with `Three.js` and `Vite`, now with authenticated cloud model storage via Supabase.
 
+## 3D service integration
+
+[Set up the GPU PC and connect the five repositories](docs/3d-integration.md). The showroom accepts video, overlapping photos, blueprint archives, and existing GLBs for processing. It saves generated models in the active model library and opens compatible blueprint outputs in Wheel Studio. Generation controls depend on the Node gateway and worker readiness. Direct GLB uploads and viewing saved cloud models remain available with Supabase.
+
 ## Highlights
 
 - Upload `.glb` files from the web UI.
@@ -56,9 +60,6 @@ VITE_SUPABASE_URL=https://your-project-ref.supabase.co
 VITE_SUPABASE_ANON_KEY=your-public-anon-key
 VITE_SUPABASE_STORAGE_BUCKET=car-models
 VITE_SUPABASE_MODELS_TABLE=car_models
-
-# Optional, only when the browser can call your photogrammetry worker directly.
-VITE_PHOTOGRAMMETRY_API_URL=https://your-photogrammetry-worker.example/reconstruct
 
 # Optional, only when using the Node server as a private worker/proxy.
 # Use PHOTOGRAMMETRY_API_URL, MESHROOM_BATCH_PATH, or BLENDER_PATH with
@@ -136,7 +137,7 @@ npm run dev
 2. Run `npm run build`.
 3. Deploy `dist/`.
 
-No Node API server is required in this mode.
+A static build can display and upload GLBs through Supabase. Generation requires the Node gateway. Set the GitHub Pages variable `VITE_MODEL_PIPELINE_API_URL` to its HTTPS origin.
 
 ### Node hosting with local API mode
 
@@ -171,7 +172,7 @@ Language is controlled by URL query param `?lang=en|lt` and toggle button.
 
 ## Photogrammetry Capture
 
-The `Scan with camera` button opens a guided mobile-friendly camera flow. It records a short scan and extracts up to 36 JPEG keyframes from the live video. The app sends those overlapping views to photogrammetry, then loads the generated model into the same model selector.
+The `Scan with camera` button opens a guided mobile-friendly camera flow. It records a short scan and extracts overlapping JPEG keyframes. With the integrated photo worker online, the showroom submits 20–32 views as a generation job, then saves the result to the selected library. The sections below describe the optional legacy local fallback, which requires `MODEL_PIPELINE_LOCAL=true` and a configured Node photogrammetry handler.
 
 Camera access requires HTTPS in production. `localhost` works for local development.
 
@@ -195,7 +196,7 @@ PHOTOGRAMMETRY_RELIEF_GRID=52
 PHOTOGRAMMETRY_RELIEF_DEPTH=0.34
 ```
 
-Leave `VITE_PHOTOGRAMMETRY_API_URL` and `PHOTOGRAMMETRY_API_URL` empty for this mode so the app uses the local `/api/photogrammetry` route.
+Leave `PHOTOGRAMMETRY_API_URL` empty for this mode so the gateway uses local Meshroom.
 
 Start the app with `npm run dev` or `npm run start`. When the phone submits a scan, the Node server will:
 
@@ -248,9 +249,7 @@ The GTX 750 Ti can be attempted with this low-detail setup, but expect slow jobs
 
 ### Hosted Worker Mode
 
-For static Supabase deployments, set `VITE_PHOTOGRAMMETRY_API_URL` to a CORS-enabled endpoint. The browser will call it directly, then upload the returned GLB to Supabase. This hosted-worker path should return GLB, not Meshroom's local OBJ folder.
-
-For Node deployments, set `PHOTOGRAMMETRY_API_URL` and optional `PHOTOGRAMMETRY_API_KEY`. The Node server exposes `POST /api/photogrammetry`, proxies the frame payload to your worker, validates the returned GLB, saves it under `public/models/uploads`, and adds it to the model library.
+For the legacy Node fallback, set `PHOTOGRAMMETRY_API_URL` and optional `PHOTOGRAMMETRY_API_KEY`. The Node server exposes `POST /api/photogrammetry`, proxies the frame payload to the worker, validates the returned GLB, and adds it to the local library.
 
 Hosted workers should return one of these response shapes:
 

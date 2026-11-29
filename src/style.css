@@ -71,6 +71,76 @@ body {
   backdrop-filter: blur(8px);
   display: grid;
   gap: 8px;
+  max-height: calc(100dvh - 88px);
+  overflow-y: auto;
+}
+
+.pipeline-button,
+#pipeline-dialog input,
+#pipeline-dialog select {
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #55647a;
+  border-radius: 8px;
+  color: #e5ebf8;
+  background: #202c40;
+  font: inherit;
+}
+
+.pipeline-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#pipeline-availability {
+  margin: 0;
+  color: #c8d6ec;
+  font-size: 0.75rem;
+}
+
+#pipeline-dialog,
+#wheel-dialog {
+  width: min(34rem, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 16px;
+  border: 1px solid #55647a;
+  border-radius: 12px;
+  background: #111926;
+  color: #e5ebf8;
+}
+
+#pipeline-dialog::backdrop,
+#wheel-dialog::backdrop {
+  background: rgba(4, 8, 13, 0.8);
+}
+
+#pipeline-dialog h2,
+#wheel-dialog h2 {
+  margin: 8px 0;
+  font-size: 1.1rem;
+}
+
+#pipeline-form {
+  display: grid;
+  gap: 8px;
+}
+
+#pipeline-help {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #c8d6ec;
+}
+
+#wheel-dialog {
+  width: min(80rem, calc(100% - 24px));
+}
+
+#wheel-frame iframe {
+  display: block;
+  margin-top: 12px;
+  width: 100%;
+  height: 70dvh;
+  border: 0;
 }
 
 #model-panel h2 {

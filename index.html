@@ -54,9 +54,12 @@
           Add model
         </button>
       </form>
-      <button id="scan-open-button" type="button">
+      <button id="scan-open-button" type="button" disabled>
         Scan with camera
       </button>
+      <button id="pipeline-open" class="pipeline-button" data-pipeline-text="generate" type="button" disabled>Generate 3D model</button>
+      <button id="wheel-open" class="pipeline-button" data-pipeline-text="wheels" type="button" disabled>Design wheels</button>
+      <p id="pipeline-availability" role="status">Checking generation server…</p>
       <form id="rename-form">
         <label id="model-rename-label" for="model-name-input">
           Model name
@@ -71,6 +74,53 @@
       </button>
       <p id="model-feedback" aria-live="polite"></p>
     </section>
+    <dialog id="pipeline-dialog" aria-labelledby="pipeline-title">
+      <form method="dialog"><button class="pipeline-button" data-pipeline-text="close">Close</button></form>
+      <h2 id="pipeline-title" data-pipeline-text="generate">Generate 3D model</h2>
+      <form id="pipeline-form">
+        <label for="pipeline-kind" data-pipeline-text="input">Input</label>
+        <select id="pipeline-kind">
+          <option value="video" data-pipeline-text="video">Video scan</option>
+          <option value="photos" data-pipeline-text="photos">Photo scan</option>
+          <option value="blueprint" data-pipeline-text="blueprint">Blueprint ZIP</option>
+          <option value="texture" data-pipeline-text="texture">Apply a texture</option>
+        </select>
+        <p id="pipeline-help"></p>
+        <label for="pipeline-files" data-pipeline-text="files">Files</label>
+        <input id="pipeline-files" type="file" />
+        <div id="pipeline-video-options" hidden>
+          <label for="pipeline-capture" data-pipeline-text="capture">Capture</label>
+          <select id="pipeline-capture">
+            <option value="orbit" data-pipeline-text="orbit">Camera moves around the subject</option>
+            <option value="turntable" data-pipeline-text="turntable">Subject rotates on a turntable</option>
+          </select>
+        </div>
+        <div id="pipeline-texture-options" hidden>
+          <label for="pipeline-pattern" data-pipeline-text="pattern">Pattern</label>
+          <select id="pipeline-pattern">
+            <option value="checkerboard" data-pipeline-text="checkerboard">Checkerboard</option>
+            <option value="stripes" data-pipeline-text="stripes">Stripes</option>
+            <option value="grid" data-pipeline-text="grid">Grid</option>
+            <option value="dots" data-pipeline-text="dots">Dots</option>
+            <option value="hexagons" data-pipeline-text="hexagons">Hexagons</option>
+            <option value="waves" data-pipeline-text="waves">Waves</option>
+            <option value="noise" data-pipeline-text="noise">Noise</option>
+          </select>
+        </div>
+        <label for="pipeline-name" data-pipeline-text="name">Model name</label>
+        <input id="pipeline-name" maxlength="80" type="text" />
+        <button id="pipeline-submit" class="pipeline-button" data-pipeline-text="submit">Start generation</button>
+      </form>
+      <p id="pipeline-status" role="status"></p>
+      <button id="pipeline-resume" class="pipeline-button" data-pipeline-text="resume" type="button" hidden>Resume job</button>
+    </dialog>
+    <dialog id="wheel-dialog" aria-labelledby="wheel-title">
+      <form method="dialog"><button class="pipeline-button" data-pipeline-text="close">Close</button></form>
+      <h2 id="wheel-title" data-pipeline-text="wheels">Design wheels</h2>
+      <p id="wheel-status" role="status"></p>
+      <button id="wheel-download" class="pipeline-button" data-pipeline-text="download" type="button" disabled>Download saved design</button>
+      <div id="wheel-frame"></div>
+    </dialog>
     <section id="scan-panel" role="dialog" aria-modal="true" aria-labelledby="scan-panel-title" hidden>
       <div id="scan-dialog">
         <div id="scan-preview-shell">

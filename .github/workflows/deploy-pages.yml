@@ -44,6 +44,7 @@ jobs:
 
       - name: Build site
         env:
+          VITE_MODEL_PIPELINE_API_URL: ${{ vars.VITE_MODEL_PIPELINE_API_URL }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_SUPABASE_STORAGE_BUCKET: ${{ secrets.VITE_SUPABASE_STORAGE_BUCKET }}
